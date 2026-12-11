@@ -99,11 +99,29 @@ const CSS = [
 '[data-theme=radar] .bar{border-radius:0;background:linear-gradient(90deg,#0B7A50,var(--accent))}',
 '[data-theme=radar] .quote{border-left-color:var(--accent)}',
 
+/* ── Tilt-vagtens stop-banner (22/9, audit UI-15): hvert temas .card-regel
+ *    (0,2,0) slog session.js' .stop (0,1,0), saa den ENESTE sikkerheds-plade
+ *    lignede alle andre kort i cockpit (standarden), arkade og radar. .card.stop
+ *    under et tema er (0,3,0) og vinder i alle fire. */
+'[data-theme] .card.stop{border:1px solid rgba(255,201,74,.62);background:linear-gradient(163deg,#2A2110 0%,#1C1608 100%);outline:0}',
+'[data-theme=arcade] .card.stop{border-left:4px solid #FFC94A}',
+'[data-theme] .card.stop strong{color:#FFC94A}',
+
 /* ── Hoejkontrast og udskrift gaelder alle fire ── */
 '@media (forced-colors: active){.card{border:1px solid CanvasText;background:none;box-shadow:none}'
   + 'h2::before,h2::after{background:CanvasText}.bar{background:Highlight}}',
-'@media print{body{background:#fff;color:#111}.card{background:#fff;border:1px solid #bbb;box-shadow:none}'
-  + 'h1,h2{color:#111}.muted,th{color:#555}}'
+/* Udskrift: html[data-theme] (0,2,1) slaar temaernes [data-theme=x] .card
+ * (0,2,0); foer vandt temaet, og standard-udskriften blev moerke kort med
+ * #111-tekst (audit UI-15). Chips, koder, fliser og kurven skifter med. */
+'@media print{html[data-theme] body{background:#fff;color:#111}'
+  + 'html[data-theme] .card,html[data-theme] .hero-t{background:#fff;border:1px solid #bbb;box-shadow:none;outline:0}'
+  + 'html[data-theme] .card.stop{background:#fff8e6;border:2px solid #b8860b}'
+  + 'html[data-theme] .chip,html[data-theme] .code,html[data-theme] .seq,html[data-theme] .tag,html[data-theme] .verdict'
+  + '{background:#fff;color:#111;border:1px solid #bbb;box-shadow:none}'
+  + 'html[data-theme] h1,html[data-theme] h2,html[data-theme] .hero-t b,html[data-theme] .brand b{color:#111;text-shadow:none}'
+  + 'html[data-theme] .card.stop strong{color:#6b4e00}'
+  + 'html[data-theme] .muted,html[data-theme] th,html[data-theme] .hero-t span{color:#555}'
+  + 'html[data-theme] .rc .ln{stroke:#111}html[data-theme] .rc .dt{fill:#111}html[data-theme] .rc text{fill:#555}}'
 ].join('\n') + '\n';
 
 module.exports = { KEYS, DEFAULT, BOOT, CSS, htmlOpen };

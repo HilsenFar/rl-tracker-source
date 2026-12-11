@@ -44,6 +44,19 @@ const { execFile } = require('child_process');
 const MANIFEST_DIR = 'C:\\ProgramData\\Epic\\EpicGamesLauncher\\Data\\Manifests';
 const FALLBACK_DIRS = ['C:\\Program Files\\Epic Games\\rocketleague'];
 const INI_REL = path.join('TAGame', 'Config', 'DefaultStatsAPI.ini');
+/* Psyonix' own page (rocketleague.com/developer/stats-api, read 23/9-2026):
+ * "Edit <Install Dir>\TAGame\Config\TAStatsAPI.ini (or DefaultStatsAPI.ini if
+ * it doesn't exist)". So when TAStatsAPI.ini is there, that is the file the
+ * game reads — fixing DefaultStatsAPI.ini next to a TAStatsAPI.ini that says
+ * PacketSendRate=0 would fix the file the game ignores and leave the tracker
+ * mute. The owner's install has no TAStatsAPI.ini (23/9); a tester's may. */
+const TA_INI = 'TAStatsAPI.ini';
+function gameIni(defaultPath){
+  if (!defaultPath) return null;
+  const ta = path.join(path.dirname(defaultPath), TA_INI);
+  if (fs.existsSync(ta)) return ta;
+  return fs.existsSync(defaultPath) ? defaultPath : null;
+}
 const BACKUP_SUFFIX = '.rl-tracker.bak';
 const MIN_CHECK_GAP_MS = 30e3;          // feed-drop + poll må ikke stakke tjek
 
@@ -114,14 +127,16 @@ function init(opts){
 
   function findIni(){
     if (iniOverride) return iniOverride;         // også når den mangler: fejlen skal ses, ikke omgås
-    if (cachedIni && fs.existsSync(cachedIni)) return cachedIni;
+    // re-resolved each time: a TAStatsAPI.ini that appears later (or goes) changes which file the game reads
+    if (cachedIni){ const g = gameIni(path.join(path.dirname(cachedIni), 'DefaultStatsAPI.ini')); if (g){ cachedIni = g; return g; } }
     cachedIni = null;
     if (process.platform !== 'win32'){
       /* Linux/macOS: Epic-manifesterne og C:\-stierne findes ikke — Windows-
        * grenen nedenfor røres ikke, den springes blot over. */
       const home = process.env.HOME || require('os').homedir();
       for (const p of linuxIniCandidates(home, readTextOrNull)){
-        if (fs.existsSync(p)){ cachedIni = p; return p; }
+        const g = gameIni(p);
+        if (g){ cachedIni = g; return g; }
       }
       return null;
     }
@@ -133,13 +148,14 @@ function init(opts){
           // DisplayName bærer et ®-tegn hos Epic ("Rocket League®") — match løst
           if (!/rocket\s*league/i.test(String(m.DisplayName || ''))) continue;
           const p = path.join(String(m.InstallLocation || '').replace(/\//g, '\\'), INI_REL);
-          if (fs.existsSync(p)){ cachedIni = p; return p; }
+          const g = gameIni(p);
+          if (g){ cachedIni = g; return g; }
         }catch{}
       }
     }catch{}
     for (const d of FALLBACK_DIRS){
-      const p = path.join(d, INI_REL);
-      if (fs.existsSync(p)){ cachedIni = p; return p; }
+      const g = gameIni(path.join(d, INI_REL));
+      if (g){ cachedIni = g; return g; }
     }
     return null;
   }
@@ -216,7 +232,7 @@ function init(opts){
       s.error = 'ini-ikke-fundet';
       if (!warnedNotFound){
         warnedNotFound = true;
-        log('[statsapi] DefaultStatsAPI.ini ikke fundet (' + (process.platform === 'win32'
+        log('[statsapi] TAStatsAPI.ini/DefaultStatsAPI.ini ikke fundet (' + (process.platform === 'win32'
           ? 'Epic-manifester + kendte stier' : 'Legendary/Heroic installed.json + Steam-biblioteker')
           + ') — sæt STATSAPI_INI hvis spillet ligger utraditionelt');
       }
@@ -281,4 +297,4 @@ function init(opts){
 
 module.exports = { init,
   /* Linux-finderens rene dele — til linux-paths.test.js, ikke til serveren */
-  linuxIniCandidates, parseLegendaryInstalled, parseLibraryFolders, LEGENDARY_INSTALLED, STEAM_ROOTS, INI_REL };
+  linuxIniCandidates, parseLegendaryInstalled, parseLibraryFolders, LEGENDARY_INSTALLED, STEAM_ROOTS, INI_REL, TA_INI, gameIni };

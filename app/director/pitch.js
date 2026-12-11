@@ -51,6 +51,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const prefetch = require('./prefetch');   // startup bytes read async (22/9, SP-01)
 const radar = require('./radar');
 const M = require('./metrics');
 
@@ -94,7 +95,9 @@ const p2 = n => String(n).padStart(2, '0');
 function playDay(iso){
   const t = Date.parse(iso);
   if (!Number.isFinite(t)) return null;
-  const d = new Date(t - DAY_START_HOUR * 3600e3);
+  const d = new Date(t);
+  // A play day changes at local 06:00, including 23/25-hour DST days (same as weekly.js).
+  if (d.getHours() < DAY_START_HOUR) d.setDate(d.getDate() - 1);
   return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
 }
 const zoneCounts = () => ({ O1: 0, O2: 0, O3: 0, O4: 0, O5: 0, O6: 0 });
@@ -423,7 +426,7 @@ function listFiles(dir){
   catch{ return []; }
 }
 function readDigest(dir, f){
-  try{ return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); }catch{ return undefined; }
+  try{ return JSON.parse(prefetch.readText(path.join(dir, f))); }catch{ return undefined; }
 }
 
 /* Fold de givne filer med en genbrugelig bidrags-cache (filnavn -> bidrag).
@@ -464,8 +467,8 @@ function cacheFor(dir, owner){
   }
   return c;
 }
-function aggregate(dir, owner){
-  const files = listFiles(dir);
+function aggregate(dir, owner, listed){
+  const files = Array.isArray(listed) ? listed : listFiles(dir);   // a caller that already listed passes it (SP-07)
   const key = files.length + ':' + (files[files.length - 1] || '');
   const c = cacheFor(dir, owner);
   if (c.key === key && c.data) return c.data;

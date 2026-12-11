@@ -70,11 +70,20 @@ function measuredIn(session, wf){
  * to aim at, and a baseline mature enough to be worth aiming at. Trends are per
  * playlist, so the target is a real normal for one playlist — never a blend of
  * 1v1/2v2/3v3 that is reachable in none of them. Sorted worst first. */
+/* Two gates (22/9, audit product-01): at least MIN_TRIGGER_N matches in that
+ * playlist in the session — 43% of focus triggers rested on two matches or
+ * fewer, and an extreme low on two matches drifts back on its own — and a
+ * shortfall beyond the session report's noise floor (5%). A card that aims at
+ * a 1% dip is aiming at noise. Reports stored before these fields carry no n:
+ * they are judged as before. */
+const MIN_TRIGGER_N = 3;
+const FOCUS_FLOOR = 0.05;
 function candidates(report){
   if (!report || !Array.isArray(report.trends)) return [];
   return report.trends
-    .filter(t => M.DEFS[t.id] && t.goodness !== null && t.goodness < 0
-      && Number.isFinite(t.baselineAvg) && (t.baselineN || 0) >= M.MIN_BASELINE)
+    .filter(t => M.DEFS[t.id] && t.goodness !== null && t.goodness < -FOCUS_FLOOR
+      && Number.isFinite(t.baselineAvg) && (t.baselineN || 0) >= M.MIN_BASELINE
+      && (t.n === undefined || t.n === null || t.n >= MIN_TRIGGER_N))
     .sort((a, b) => a.goodness - b.goodness);
 }
 
@@ -190,8 +199,20 @@ function pick(session, weekly){
  */
 function live(focus, rec, trackedPid){
   if (!focus || !rec || !Array.isArray(rec.players) || !rec.players.length) return null;
-  const me = rec.players.find(p => p.pid === trackedPid);
-  if (!me) return null;
+  const def = M.DEFS[focus.metricId];
+  // Only metrics the engine ranks can carry a focus meter. Counts near zero
+  // have no meaningful ratio, and measurement-only metrics are not advice.
+  if (!M.ranked(focus.metricId) || focus.direction !== def.direction
+      || !Number.isFinite(focus.target) || focus.target < 0
+      || (def.fmt === 'pct' && focus.target > 1)
+      || (Number.isFinite(focus.baselineN) && focus.baselineN < M.MIN_BASELINE)) return null;
+  // Match the debrief's eligibility rules: freeplay/offline practice must not
+  // be judged against a normal learned from online matches.
+  if ((rec.mode || (rec.guid ? 'online' : 'offline')) === 'offline') return null;
+  let v;
+  try{ v = M.validity(rec, trackedPid); }catch{ return null; }
+  if (!v.ok) return null;
+  const me = v.me;
   // a private lobby is never measured against the player's normal (user's
   // decision 15/8), so the meter stays dark for it — the recorder stamps
   // playlistId on the in-flight match from the first UpdateState frame
@@ -230,4 +251,4 @@ function live(focus, rec, trackedPid){
   };
 }
 
-module.exports = { fromReport, fromWeekly, pick, live, KEEP_UNMEASURED_FROM };
+module.exports = { fromReport, fromWeekly, pick, live, candidates, KEEP_UNMEASURED_FROM };

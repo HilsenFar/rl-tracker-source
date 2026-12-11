@@ -67,9 +67,12 @@ async function send(text, meta){
   const url = (c && c.kind === 'http' && c.url ? String(c.url) : DEFAULT_URL).replace(/\/+$/, '');
   let ident = null;
   try{ ident = JSON.parse(fs.readFileSync(path.join(ROOT, 'feedback-state.json'), 'utf8')).identity || null; }catch{}
+  // Review PKG-05: navn og upload-id kun mens testeren er MED i testrunden. En der er gaaet ud
+  // (enabled: false), beholder feedback.json og feedback-state.json; beskeden maa ikke binde dem.
+  const inRound = !!(c && c.enabled === true);
   const body = { text: t,
-    tester: (c && c.tester) || null,
-    id: (ident && ident.id) || null,
+    tester: (inRound && c.tester) || null,
+    id: (inRound && ident && ident.id) || null,
     app: (meta && meta.app) || null };
   try{
     const r = await fetch(url + '/v1/feedback', {

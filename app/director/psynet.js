@@ -59,6 +59,7 @@ const PSY = {
   gameVersion: '260811.1257.524913',
   featureSet: 'PrimeUpdate59_1',
   sigKey: 'c338bd36fb8c42b1a431d30add939fc7',
+  buildSecret: '1c72102bca07fb3ba34ef640656901df0658107ffe17bb3a6e9cd1cc578392ea',
   pingMs: 20e3, pongMs: 10e3, rpcTimeoutMs: 12e3,
   /* PsyNet lukker enhver session ~4t00 efter AuthPlayer — målt i collector-
    * journalen 18-20/8: to uafhængige processtarter fik første DuplicateLogin
@@ -246,6 +247,38 @@ function detectVersion(inst){
   return { gameVersion, featureSet: best ? best.full : (inst.featureSet || null) };
 }
 
+/* Only real platforms go upstream. A bot in an offline match arrives as
+ * Unknown|0|0 (or worse), and PsyNet answers InvalidPlayer for the WHOLE batch
+ * — seen 18/8 12:2x: two lobbies fell back to the quota'd provider because
+ * of one bot id. A split-screen guest is the same story: it rides on its host's
+ * id with a non-zero last field (PS4|<host>|1, "Gast1" 28/10), has no skills of
+ * its own, and took a whole 3v3 lobby down with it. Filtered ids stay null =
+ * "no data", never a request. */
+const SKILL_PLATFORMS = new Set(['Epic', 'Steam', 'PS4', 'PS5', 'PSN', 'XboxOne', 'Xbox', 'XboxSeries', 'Switch']);
+function upstreamPid(raw){
+  const m = String(raw).match(/^([A-Za-z0-9]+)\|([^|]+)\|(\d+)$/);
+  return !!(m && SKILL_PLATFORMS.has(m[1]) && m[2] !== '0' && m[3] === '0');
+}
+
+/* ask(ids) -> Players[]. If PsyNet still rejects a batch as InvalidPlayer,
+ * some id nobody foresaw is to blame — so each id is asked alone and only the
+ * guilty one stays null, instead of the whole lobby falling back to the quota.
+ * Any other error is the session's, not an id's, and goes to the caller. */
+const isInvalidPlayer = e => /^InvalidPlayer\b/.test(String(e && e.message || e));
+async function askSkills(ids, ask, onSplit){
+  try{ return await ask(ids); }
+  catch(e){
+    if (ids.length < 2 || !isInvalidPlayer(e)) throw e;
+    if (onSplit) onSplit(ids.length);
+    const players = [];
+    for (const id of ids){
+      try{ players.push(...await ask([id])); }
+      catch(e2){ if (!isInvalidPlayer(e2)) throw e2; }
+    }
+    return players;
+  }
+}
+
 /* ======================================================================== */
 
 function init(opts){
@@ -265,6 +298,7 @@ function init(opts){
     reconnectAt: 0, backoffMs: 5e3, closeReason: '',
     lastError: null, lastLookupAt: 0, lookups: 0,
     gameVersion: PSY.gameVersion, featureSet: PSY.featureSet, versionSource: 'rlapi-konstant',
+    buildSecret: PSY.buildSecret,
     duplicateLogins: 0, recycles: 0,
     /* Watcher-vagten (25/8, gate 4): tæller SAMMENHÆNGENDE auth-afvisninger på
      * tværs af connect-forsøg, så health() kan skelne "netværksbøvl/planlagt
@@ -293,12 +327,16 @@ function init(opts){
   /* ---- versions-vagt: manifest + exe slår konstanten når de er enige ----
    * Uden spil på maskinen (collectoren!) kan en patch-dag rettes ved at lægge
    * {"gameVersion":"...","featureSet":"PrimeUpdateNN_M"} i ROOT/psynet-version.json
-   * — læses ved start, ingen kodedeploy. rlapi's tools/version giver tallene. */
+   * (+ "buildSecret":"<64 hex>" — skifter pr. build siden Update 60) — læses ved
+   * start, ingen kodedeploy. rlapi's psynet.go-konstanter giver tallene. */
   function refreshVersion(){
     try{
       const o = JSON.parse(fs.readFileSync(path.join(ROOT, 'psynet-version.json'), 'utf8'));
       if (o && /^\d{6}\.\d{3,5}\.\d+$/.test(String(o.gameVersion)) && /^PrimeUpdate\d+/.test(String(o.featureSet))){
         st.gameVersion = String(o.gameVersion); st.featureSet = String(o.featureSet);
+        if (/^[0-9a-f]{64}$/.test(String(o.buildSecret))) st.buildSecret = String(o.buildSecret);
+        // signeringsnøglen er modul-global (psySig) — én init pr. proces, så det er sikkert
+        if (/^[0-9a-f]{32}$/.test(String(o.sigKey))) PSY.sigKey = String(o.sigKey);
         st.versionSource = 'psynet-version.json (manuel override)';
         return;
       }
@@ -387,6 +425,7 @@ function init(opts){
         'Content-Type': 'application/x-www-form-urlencoded',
         'User-Agent': 'RL Win/' + st.gameVersion + ' gzip (x86_64-pc-win32) curl-7.67.0 Schannel',
         'PsyBuildID': buildIdOf(st.gameVersion), 'PsyEnvironment': 'Prod',
+        'PsyBuildSecret': st.buildSecret,
         'PsyRequestID': nextReqId(), 'PsySig': psySig(body)
       },
       body,
@@ -465,6 +504,8 @@ function init(opts){
     if (st.connected) return true;
     if (st.connecting) return st.connecting;
     st.connecting = (async () => {
+      // the exe-version check deferred from init when no account existed (22/9)
+      if (!st.versionChecked){ st.versionChecked = true; try{ refreshVersion(); }catch(e){ say('[psynet] versions-tjek fejlede: ' + String(e.message || e)); } }
       const auth = await authPlayer();
       const bid = buildIdOf(st.gameVersion);
       await new Promise((resolve, reject) => {
@@ -563,25 +604,24 @@ function init(opts){
   }
 
   /* pids -> { pid: normalized|null }. Ét RPC-kald for hele listen. En pid uden
-   * svar (ukendt spiller/aldrig spillet) bliver null — et ægte "ingen data". */
-  /* Only real platforms go upstream. A bot in an offline match arrives as
-   * Unknown|0|0 (or worse), and PsyNet answers InvalidPlayer for the WHOLE batch
-   * — seen 18/8 12:2x: two lobbies fell back to the quota'd provider because
-   * of one bot id. Filtered ids stay null = "no data", never a request. */
-  const PLATFORMS = new Set(['Epic', 'Steam', 'PS4', 'PS5', 'PSN', 'XboxOne', 'Xbox', 'XboxSeries', 'Switch']);
+   * svar (ukendt spiller/aldrig spillet) bliver null — et ægte "ingen data".
+   * Hvilke id'er der må sendes, og hvad en InvalidPlayer-afvisning udløser:
+   * upstreamPid() og askSkills() øverst i filen. */
   async function getSkills(pids){
     const out = {};
     const ids = [];
     for (const raw of new Set((pids || []).map(String))){
       out[raw] = null;
-      const m = raw.match(/^([A-Za-z0-9]+)\|([^|]+)\|(\d+)$/);
-      if (m && PLATFORMS.has(m[1]) && m[2] !== '0' && ids.length < 32) ids.push(raw);
+      if (upstreamPid(raw) && ids.length < 32) ids.push(raw);
     }
     if (!ids.length) return out;
     await ensure();
-    const res = await rpc('Skills/GetPlayersSkills v1', { PlayerIDs: ids });
-    st.lastLookupAt = Date.now(); st.lookups++;
-    for (const p of (res && res.Players) || []){
+    const players = await askSkills(ids, async list => {
+      const res = await rpc('Skills/GetPlayersSkills v1', { PlayerIDs: list });
+      st.lastLookupAt = Date.now(); st.lookups++;
+      return (res && res.Players) || [];
+    }, n => say('[psynet] InvalidPlayer for hele batchen — spørger ' + n + ' id\'er enkeltvis'));
+    for (const p of players){
       if (p && p.PlayerID in out) out[p.PlayerID] = normalize(p.Skills);
     }
     return out;
@@ -687,7 +727,10 @@ function init(opts){
   }
 
   loadAuth();
-  try{ refreshVersion(); }catch(e){ say('[psynet] versions-tjek fejlede: ' + String(e.message || e)); }
+  // The version check reads the whole 37 MB RocketLeague.exe synchronously.
+  // Without a reader account nothing uses the answer, so it waits until one
+  // is connected (22/9, audit SP-12); connect() runs it then.
+  if (st.auth){ st.versionChecked = true; try{ refreshVersion(); }catch(e){ say('[psynet] versions-tjek fejlede: ' + String(e.message || e)); } }
   if (typeof WebSocket !== 'function'){
     say('[psynet] denne Node har ingen indbygget WebSocket (kræver Node 22+) — rank via PsyNet slået fra');
     st.lastError = 'Node uden WebSocket';
@@ -707,4 +750,5 @@ function init(opts){
 }
 
 module.exports = { init, normalize, buildIdOf, mmrOf, detectVersion, findInstall, findInstallLinux, TIERS, PSY,
-  isAuthReject, judgeHealth };   // vagten eksponeret til test (director/test/watcher.test.js)
+  isAuthReject, judgeHealth,      // vagten eksponeret til test (director/test/watcher.test.js)
+  upstreamPid, askSkills };       // id-filter + InvalidPlayer-opdeling (director/test/psynet-guest.test.js)

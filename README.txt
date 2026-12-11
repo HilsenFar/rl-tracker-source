@@ -20,7 +20,7 @@ FIRST RUN (3 things):
     that is how the coach knows who you are.
  3. The tracker asks once: "Join the test round?" - yes means your
     match reports (readable JSON/HTML in data\, never keys) are
-    sent to the developer. No = nothing is EVER uploaded.
+    sent to the developer. No means none of your files are uploaded.
 
 THE FOLDER:
  RLTracker.exe   start (this is what the Start menu shortcut runs)
@@ -30,8 +30,26 @@ THE FOLDER:
  docs\           documentation - for you and for your AI
 
  Your data stays in data\ on this PC, and an update never touches it.
- Nothing is uploaded unless you said yes to the test round - and you can
- read every file that gets sent (data\matches\ and data\reports\).
+
+WHAT LEAVES THIS PC:
+ - Rank lookups (on by default): the player ids in your lobby, and your
+   own id after each online match, go to collect.gitato.net, which
+   sends back their ranks. Like any web server, it sees your IP
+   address. To turn this off, add "rankRelay": false to
+   data\director-ai.json and restart the tracker. Rank badges then
+   need one of the other sources in docs\README.txt.
+ - An update check once a day: one anonymous request to api.github.com.
+   To turn it off, add "updateCheck": false to data\director-ai.json.
+ - The feedback box: the text you type and the app version, when you
+   press Send. In the test round also your tester name and upload id.
+ - Only if you joined the test round: data\matches\, data\reports\,
+   data\profile.json, daily open counts (data\reach-state.json) and
+   the name you typed. It never sends API keys. To leave, stop the
+   tracker and change "enabled": true to "enabled": false in
+   data\feedback.json.
+ The tracker sends nothing else unless you set up one of the optional
+ services in docs\README.txt yourself (an AI key, a RapidAPI key or
+ your own reader account).
 
 UPDATING:
  Run the new RL-Tracker-Setup.exe on top of this one - it replaces app\
@@ -51,5 +69,7 @@ selv i din browser; Start-menu > Stop RL Tracker lukker den igen.
 SmartScreen ved installationen: "Flere oplysninger" og saa "Koer alligevel"
 - kun een gang. Foerste kamp: klik dit eget navn i spillerlisten. Du
 spoerges EEN gang om testrunden: ja = dine kamprapporter (laesbar JSON/HTML
-i data\) sendes til udvikleren; nej = der uploades aldrig noget. Dine data
-ligger i data\ og roeres aldrig af en opdatering. Dokumentation: docs\.
+i data\) sendes til udvikleren; nej = ingen af dine filer uploades.
+Rank-opslag (spiller-id'erne i lobbyen) gaar som standard til
+collect.gitato.net; WHAT LEAVES THIS PC ovenfor viser hvordan det slaas fra.
+Dine data ligger i data\ og roeres aldrig af en opdatering. Dokumentation: docs\.

@@ -24,7 +24,11 @@ function writeText(file, text){
   const tmp = file + '.' + process.pid + '.tmp';
   fs.writeFileSync(tmp, text);
   fs.renameSync(tmp, file);                 // replaces the target on Windows too
+  // prefetch.js holds bytes read at startup; a rewrite must reach its readers
+  if (writeHook) try{ writeHook(file); }catch{}
 }
+let writeHook = null;
+function onWrite(fn){ writeHook = typeof fn === 'function' ? fn : null; }
 
 /* Read + shape-check in one step. `shape` is a factory for the default value;
  * any key missing from the stored file is filled in from it, so a file written
@@ -46,4 +50,4 @@ function readJSON(file, shape){
   return stored;
 }
 
-module.exports = { writeJSON, writeText, readJSON };
+module.exports = { writeJSON, writeText, readJSON, onWrite };

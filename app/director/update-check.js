@@ -19,14 +19,19 @@
 
 const https = require('https');
 
+/* Linux-udgaven udgives fra sit eget repo (DIST-09, 22/9-2026): releases-repoet
+ * har kun Windows-installeren, saa en Linux-tracker fik "New version" med et link
+ * til en side der kun tilbyder RL-Tracker-Setup.exe. Repo vaelges nu efter
+ * platform; opts.repo overstyrer stadig. */
 const DEFAULT_REPO = 'HilsenFar/rl-tracker-releases';
+const LINUX_REPO = 'HilsenFar/rl-tracker-linux';
+function defaultRepo(platform){ return platform === 'win32' ? DEFAULT_REPO : LINUX_REPO; }
 const CHECK_DELAY_MS = 15e3;            // boot skal ikke vente på netværk
 const CHECK_INTERVAL_MS = 24 * 3600e3;
 
 /* Hvilket release-asset hører til denne platform? OPDATERING*.zip er Windows-
  * pakken (SEA-exe + .bat) — den duer ikke på Linux. Dér vælges kun et asset
- * med "linux" i navnet; findes det ikke, meldes versionen stadig (linket til
- * release-siden + `git pull`/kilde-spejlet er vejen), men uden download-navn.
+ * med "linux" i navnet; findes det ikke, meldes versionen IKKE (decide(), 22/9).
  * Ren funktion — testet i linux-paths.test.js. */
 function pickAsset(assets, platform){
   const list = Array.isArray(assets) ? assets : [];
@@ -46,6 +51,24 @@ function cmpVersions(a, b){
     if (x !== y) return x < y ? -1 : 1;
   }
   return 0;
+}
+
+/* Release-svar -> { latest, updateAvailable }. Ren funktion (testet i
+ * update-check-linux.test.js). Uden for Windows meldes en ny version KUN naar
+ * releasen har et asset til platformen — ellers peger kortet paa noget
+ * brugeren ikke kan koere. */
+function decide(rel, appVersion, platform, repo){
+  const version = String(rel && rel.tag_name || '').replace(/^v/i, '');
+  const asset = pickAsset(rel && rel.assets, platform);
+  const latest = {
+    version,
+    url: (rel && rel.html_url) || ('https://github.com/' + repo + '/releases/latest'),
+    assetName: asset ? asset.name : null,
+    assetSizeMB: asset ? Math.round(asset.size / 1048576 * 10) / 10 : null,
+    publishedAt: (rel && rel.published_at) || null
+  };
+  const newer = cmpVersions(appVersion, version) < 0;
+  return { latest, updateAvailable: newer && (platform === 'win32' || !!asset) };
 }
 
 function fetchLatest(repo){
@@ -75,7 +98,7 @@ function fetchLatest(repo){
 function init(opts){
   const log = (opts && opts.log) || (() => {});
   const appVersion = (opts && opts.appVersion) || '0';
-  const repo = (opts && opts.repo) || DEFAULT_REPO;
+  const repo = (opts && opts.repo) || defaultRepo(process.platform);
   const onChange = (opts && opts.onChange) || (() => {});
 
   let st = null;
@@ -94,18 +117,11 @@ function init(opts){
                 latest: null, updateAvailable: false, error: null };
     try{
       const rel = await fetchLatest(repo);
-      const version = String(rel.tag_name || '').replace(/^v/i, '');
-      const asset = pickAsset(rel.assets, process.platform);
-      s.latest = {
-        version,
-        url: rel.html_url || ('https://github.com/' + repo + '/releases/latest'),
-        assetName: asset ? asset.name : null,
-        assetSizeMB: asset ? Math.round(asset.size / 1048576 * 10) / 10 : null,
-        publishedAt: rel.published_at || null
-      };
-      s.updateAvailable = cmpVersions(appVersion, version) < 0;
+      const d = decide(rel, appVersion, process.platform, repo);
+      s.latest = d.latest;
+      s.updateAvailable = d.updateAvailable;
       if (s.updateAvailable)
-        log('[update] ny version klar: v' + version + ' (denne: v' + appVersion + ') — ' + s.latest.url);
+        log('[update] ny version klar: v' + s.latest.version + ' (denne: v' + appVersion + ') — ' + s.latest.url);
     }catch(e){
       /* Intet release endnu, nede net, rate-limit: alt sammen hverdag — status
        * bærer fejlen til /api/update, men der logges ikke støj hver dag. */
@@ -129,4 +145,4 @@ function init(opts){
   };
 }
 
-module.exports = { init, cmpVersions, pickAsset };
+module.exports = { init, cmpVersions, pickAsset, decide, defaultRepo };

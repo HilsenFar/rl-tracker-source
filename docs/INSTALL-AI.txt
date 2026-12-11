@@ -1,113 +1,131 @@
-# RL Live Tracker — installation (skrevet til din AI-assistent)
+# RL Live Tracker: install guide (written for your AI assistant)
 
-Denne fil kan gives direkte til en AI-assistent (fx i en WSL/terminal-session):
-**"Læs INSTALL-AI.md og installér trackeren."** Menneske? Følg samme trin —
-de tre KRITISKE trin står i kassen nederst.
+You can hand this file straight to an AI assistant, for example in a terminal
+session: "Read INSTALL-AI.txt and set up the tracker." If you are a person, the
+same steps apply. The three that matter most are in the box at the end.
 
-## Fakta din AI skal kende
+## Facts your AI needs
 
-- Appen er en **Windows-app** (server-exe + HTML). Kører du AI'en i WSL, ligger
-  Windows-filsystemet på `/mnt/c/...` — men serveren SKAL køre i Windows
-  (dobbeltklik `Start-RL-Tracker.bat` eller kør exe'en), ikke i WSL, da den
-  skal nå spillets TCP-feed og skrive i sin egen mappe.
-- Ingen installation i systemet: mappen ER appen. Ingen afhængigheder
-  (exe'en er selvstændig; alternativt Node 18+ og `node server.js`).
-- Serveren lytter kun på denne maskine (127.0.0.1:8341).
+- The tracker is a Windows app: a server exe, a launcher and an HTML board. If
+  your AI runs in WSL, the Windows file system is under `/mnt/c/...`, but the
+  tracker itself must run on Windows, not in WSL. It has to reach the game's
+  local TCP feed.
+- `RL-Tracker-Setup.exe` installs it per user into
+  `%LOCALAPPDATA%\Programs\RL Tracker`. It needs no admin rights and nothing
+  else installed first.
+- Everything you create lives in `data\` inside that folder: matches, reports,
+  profile, settings, keys and `server.log`. An update never touches `data\`.
+- The server listens on this machine only (`127.0.0.1:8341`).
 
-## Trin
+## Steps
 
-1. **Udpak zippen** til en mappe med skriverettigheder (fx `C:\RL-Tracker\`).
-   IKKE i `Program Files`.
-2. **Aktivér spillets Stats API** (én gang, KRITISK — uden dette: ingen live-data):
-   - Luk Rocket League helt.
-   - Åbn `<spil-mappe>\TAGame\Config\DefaultStatsAPI.ini`
-     - Epic: `...\Epic Games\rocketleague\TAGame\Config\`
-     - Steam: `...\Steam\steamapps\common\rocketleague\TAGame\Config\`
-   - Sæt `PacketSendRate=120` (0 betyder slået fra; 120 er spillets eget loft
-     og det bevægelses-metrikkerne er kalibreret til). `Port` skal blive på 49123.
-   - Start spillet igen.
-   - NB: Spilopdateringer nulstiller af og til filen til `PacketSendRate=0`.
-     Trackeren vogter selv over det (finder ini'en via Epic-launcherens
-     manifester, retter raten og siger til på boardet hvis spillet skal
-     genstartes). Ligger spillet et utraditionelt sted, kan vagten peges med
-     miljøvariablen `STATSAPI_INI`.
-   - Trackeren tjekker én gang i døgnet om der findes en nyere version
-     (github.com/HilsenFar/rl-tracker-releases — ét anonymt API-kald, ingen
-     spillerdata) og viser et stille kort på boardet. Slås fra med
-     `"updateCheck": false` i `director-ai.json` eller `UPDATE_CHECK=0`.
-3. **Start trackeren**: dobbeltklik `Start-RL-Tracker.bat` (starter serveren og
-   åbner `http://localhost:8341/`).
-4. **Klik på dit eget navn** i spillerlisten under din første kamp — så ved
-   coachen hvem du er. Uden dette trin: board virker, coach er tavs.
-5. *(Valgfrit)* **AI-stemme på coachen**: åbn `director-ai.json` (oprettes ved
-   første start) — se README-afsnittet "Coachen (RL Director)". Ollama kræver
-   ingen nøgle: `"provider": "ollama"` + `ollama pull gemma3:12b`.
-6. *(Valgfrit)* Skrivebordsgenvej: `Install-Shortcut.bat`.
+1. Run `RL-Tracker-Setup.exe` from
+   https://github.com/HilsenFar/rl-tracker-releases/releases/latest. It is not
+   code-signed, so SmartScreen may show "Windows protected your PC". Click
+   "More info", then "Run anyway".
+2. Start it: Start menu > RL Tracker (or the desktop icon). The tracker starts
+   in the background and opens the board in your browser. Stop it with Start
+   menu > Stop RL Tracker.
+3. The game's Stats API must be on. Without it the tracker gets no live data.
+   The tracker checks `<game folder>\TAGame\Config\TAStatsAPI.ini` (or
+   `DefaultStatsAPI.ini` when there is no TAStatsAPI.ini) itself,
+   sets `PacketSendRate` to 120 when it is 0 or missing, and shows a yellow notice on the
+   board when Rocket League needs a restart. Restart the game when you see it.
+   To do it by hand instead:
+   - Close Rocket League.
+   - Open `TAStatsAPI.ini` (or `DefaultStatsAPI.ini` if you don't have that file) in `...\Epic Games\rocketleague\TAGame\Config\`
+     (Epic) or `...\Steam\steamapps\common\rocketleague\TAGame\Config\` (Steam).
+   - Set `PacketSendRate=120` and keep `Port=49123`, then start the game.
+   - For an unusual install location, set the `STATSAPI_INI` environment
+     variable to the full path of the ini.
+4. Click your own name in the player list during your first match. That tells
+   the coach who you are. Without it the board works, but the coach stays quiet.
+5. The board asks once whether to join the test round. See "Test round" below.
+6. Optional: an AI voice for the coach. Open `data\director-ai.json` (created on
+   first start) and see the "Coachen (RL Director)" section in
+   `docs\README.txt`. Ollama needs no key: set `"provider": "ollama"` and run
+   `ollama pull gemma3:12b`.
 
-## Verifikation (AI: kør disse tjek)
+## Checks (AI: run these)
 
-- `http://localhost:8341/` svarer 200.
-- Efter første kamp: `http://localhost:8341/api/debrief` returnerer et debrief
-  (ikke `null`), og der ligger en fil i `matches\`.
-- Ser du "ingen sporet spiller valgt endnu" i server.log → trin 4 mangler.
-- Kommer der ingen kampe i `matches\` → trin 2 mangler (tjek ini-filen igen;
-  spillet skal genstartes efter ændringen).
+- `http://localhost:8341/` answers 200.
+- After the first match, `http://localhost:8341/api/debrief` returns a debrief
+  (not `null`), and a new file sits in `data\matches\`.
+- If `data\server.log` says `ingen sporet spiller valgt endnu` ("no tracked
+  player chosen yet"), step 4 is missing.
+- If no files appear in `data\matches\`, the Stats API is off (step 3). Check the
+  ini again; the game must be restarted after a change.
 
-## Testversion: automatisk feedback
+## What leaves the PC
 
-Denne build er en test-udgave. Ligger der en `feedback.json` i mappen, deler
-den automatisk kamp-digests og rapporter med udvikleren i baggrunden (privat
-GitHub-repo) — **aldrig API-nøgler, aldrig dine personlige kamp-mærker
-medmindre du aktivt har sagt ja** (`includeLabels`). Vil du ikke dele: slet
-`feedback.json`, færdig. Manuel deling findes også: `Export-Feedback.bat`.
+`README.txt` in the install folder lists it. In short: rank lookups for the
+player ids in your lobby go to collect.gitato.net (turn off with
+`"rankRelay": false` in `data\director-ai.json`), plus one anonymous update check
+a day against api.github.com (turn off with `"updateCheck": false`), plus the
+feedback box text and the app version when you press Send (in the test round
+also the tester name and upload id).
 
-## Opgradering: importér kampe fra en ældre version
+## Test round
 
-Har du en tidligere udgave af trackeren, er dine gamle kampe det eneste der er
-værd at flytte — og de kan køres gennem den NYE motor:
+If you said yes, the tracker uploads `data\matches\`, `data\reports\`,
+`data\profile.json`, daily open counts (`data\reach-state.json`) and the name
+you typed to collect.gitato.net in the background, every 5 minutes while no
+match is running. It never sends API keys. Your match labels (`labels.json`)
+go only if you set `"includeLabels": true` in `data\feedback.json`. To leave,
+stop the tracker and set `"enabled": false` in `data\feedback.json`.
+`tools\Export-Feedback.bat` packs the same kind of data into a zip on your
+desktop instead, for you to send yourself.
 
-1. Kopiér hele `matches\`-mappen fra den gamle installation ind i den nye
-   (læg filerne sammen med eventuelle nye).
-2. Kopiér `rank-cache.json` og `director-ai.json` hvis de findes (din
-   rank-nøgle + AI-opsætning — gamle formater migreres automatisk).
-3. Start trackeren og **klik på dit eget navn** (vigtigt: gamle versioner
-   kunne have en forkert forudindstillet spiller).
-4. Backfill (kræver Node 18+): kør fra app-mappen
-   `node director\replay.js .`
-   — hver gammel kamp foldes ind i dine baselines gennem den nuværende
-   metrik-motor, og der skrives debrief-rapporter for dem. Kørslen er
-   idempotent (allerede-foldede kampe springes over), så den kan køres igen.
+## Coming from the old portable zip (up to v2026.09.08)
 
-Kopiér IKKE gamle `profile.json`/`reports\` — replay genopbygger baselines
-renere end en gammel profil (og undgår gamle versioners fejl). Bemærk:
-metrikker der ikke fandtes dengang (bevægelse, boost-tidslinje, hitEvents)
-kan ikke genskabes for gamle kampe — de findes kun fremad.
+On a first install, Setup offers to import data from an old
+`RL-Tracker-Portable` folder and looks on the desktop and in Downloads by
+itself. It copies matches, reports, profile, settings and keys into `data\`
+and never overwrites a file that is already there.
 
-## Egne mærkat-knapper (valgfrit)
+To rebuild your baselines from old matches with the current engine instead
+(needs Node 18 or newer), close the tracker first (Start menu: Stop RL Tracker),
+copy only the old `matches\` folder into `data\matches\`, then run from the
+install folder:
 
-Efter hver kamp spørger coachen "Hvordan føltes den?" med ét-tryks-knapper.
-Du kan tilføje dine egne: opret `labels-custom.json` i tracker-mappen, fx
+```
+node app\director\replay.js data
+```
+
+replay.js folds each old match into your baselines and writes a debrief report
+for it. It skips matches it has already folded, so you can run it again. It
+refuses to run while the tracker is open, because the tracker would overwrite
+the rebuilt baselines on its next match.
+Metrics that did not exist back then (movement, boost timeline, hit events)
+cannot be recreated for old matches.
+
+## Your own label buttons (optional)
+
+After each match the coach asks how it felt, with one-tap buttons. You can add
+your own: create `data\labels-custom.json`, for example
 
 ```json
 [{"id":"sofie","text":"Sofie"}]
 ```
 
-— og genstart trackeren. Knappen dukker op fra næste kamp. Brug dem til de
-udefrakommende faktorer kun DU kender (afbrydelser, træthed, hvad som helst) —
-det er dit eget ordforråd, og coachen lærer af sammenhængen med tallene.
+and restart the tracker. The button appears from the next match. Use them for
+outside factors only you know about (interruptions, tiredness, anything). The
+coach learns from how they line up with the numbers.
 
-## Coach-rapporter med din egen AI
+## Coach reports with your own AI
 
-Se `COACH.md` — en komplet opskrift din AI kan følge for dybe, personlige
-efterkamp-rapporter ud fra dine egne data ("Læs COACH.md og lav min rapport").
+`docs\COACH.txt` is a full recipe your AI can follow for deep post-match
+reports from your own data: "Read COACH.txt and write my report".
 
 ```
 +=====================================================================+
-|                DE TRE TRIN DER SKAL VÆRE PÅ PLADS                   |
+|                     THE THREE STEPS THAT MATTER                     |
 |                                                                     |
-|  1) DefaultStatsAPI.ini  ->  PacketSendRate=120  (genstart spillet) |
-|  2) Start-RL-Tracker.bat ->  åbner localhost:8341                   |
-|  3) KLIK PÅ DIT EGET NAVN i spillerlisten (én gang)                 |
+|  1) Stats API on: PacketSendRate=120 in TAStatsAPI.ini              |
+|     (DefaultStatsAPI.ini if there is none). The tracker does it;    |
+|     restart the game when the board says so.                        |
+|  2) Start menu > RL Tracker  ->  opens localhost:8341               |
+|  3) CLICK YOUR OWN NAME in the player list (once)                   |
 |                                                                     |
 +=====================================================================+
 ```

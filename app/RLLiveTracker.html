@@ -112,7 +112,9 @@ summary:focus-visible, a:focus-visible,
 .pill:focus-visible, .autorow input:focus-visible, .feed:focus-visible{
   outline:none; box-shadow:var(--gt-focus-ring);
 }
-button.primary:focus-visible{--gt-focus-ink:#07090C; --gt-focus-gap:#FFFFFF}
+/* (22/9) The inverted-ring rule for button.primary that stood here was dead
+ * code (SPEC D var() trap: --gt-focus-ring is resolved on :root). Lit buttons
+ * get their ring in the FOCUS block at the very end of the stylesheet. */
 input:focus-visible, select:focus-visible{border-color:var(--blue-raw)}
 /* A <tr> cannot paint box-shadow reliably under border-collapse, so the row
  * ring is an outline plus a lifted cell fill. */
@@ -620,6 +622,9 @@ body.board #board{
 }
 .bd-badge{position:relative; flex:none; width:76px; height:76px}
 .bd-badge img, .bd-badge svg{width:76px; height:76px; object-fit:contain}
+.bd-unk{display:grid; place-items:center; width:76px; height:76px; border-radius:50%;
+  font-size:34px; font-weight:800; color:var(--gt-ink-3, #7F8DA3);
+  background:rgba(8,13,24,.55); box-shadow:inset 0 0 0 2px rgba(150,175,210,.18)}
 /* Play-type mark. Four visually distinct SHAPES, not four colours — the type
  * badge is the non-colour half of "how is this player actually playing". */
 .bd-badge .ticon{
@@ -656,7 +661,8 @@ body.board #board{
   flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center;
   gap:14px; color:var(--muted); font-size:26px; letter-spacing:var(--gt-track-head); text-transform:uppercase;
 }
-.bd-wait .dot{width:14px;height:14px;border-radius:50%;background:var(--warn-raw);animation:pulse 1.4s infinite}
+/* fast prik (14/9): boardet står ved siden af spillet, og NITRO's lag A forbyder uendelige animationer */
+.bd-wait .dot{width:14px;height:14px;border-radius:50%;background:var(--warn-raw)}
 /* No entry animation: #bdLive is rebuilt on every dirty tick, so a scale-in
  * replayed ~6×/s and made the call impossible to read. Border STYLE carries the
  * kind alongside the colour — solid = attack, dashed = defend, dotted = info. */
@@ -735,6 +741,7 @@ body.rankview #rankview{display:block; min-height:100vh; padding:26px 30px}
 .dc-tape .down{color:var(--bad)}
 .dc-tape .tp-hd td{color:#8b95a5;font-size:10px;letter-spacing:.08em;border-bottom:1px solid rgba(255,255,255,.14)}
 .dc-tape .imm{font-size:10px}
+.dc-tape .tp-g{font-size:.78em; margin-right:5px; vertical-align:.08em}
 
 /* Fartkurven (M4b §4). Én serie, så farve alene er nok her — maalmarkoererne
    skelnes derimod paa BAADE farve og retning (dine peger ned fra toppen, deres
@@ -797,6 +804,22 @@ body.rankview #rankview{display:block; min-height:100vh; padding:26px 30px}
 .bdd-line.ros{color:var(--live)}
 .bdd-line.prob{color:var(--warn)}
 .bdd-line.next{color:var(--ink)}
+/* Én-linjen (22/9): oplyst plade med moerk tekst naar kortet har en haendelse;
+   rutine-linjerne traeder tilbage (mindre, daempede), og en rolig problem-linje
+   (ingen regel) baerer ingen advarsel. */
+.bdd-one{margin-top:12px; padding:10px 14px; border-radius:var(--gt-r-2, 6px); font-size:22px; font-weight:800; line-height:1.3;
+  color:var(--gt-ink-on-lit, #0A0F18); background:linear-gradient(180deg, #7CF0B8, #35D08C)}
+.bdd-one.first{background:linear-gradient(180deg, #FFD978, #F2B233)}
+.bdd-one-tag{display:inline-flex; align-items:center; gap:5px; font-size:.62em; letter-spacing:.16em; margin-right:10px;
+  padding:2px 7px; border-radius:4px; background:rgba(4,6,10,.18); vertical-align:.12em}
+.bdd-one-tag .gi{width:1em; height:1em}
+.bdd-line.quiet{font-size:15px; font-weight:600; opacity:.72}
+.bdd-line.prob.calm{color:var(--gt-ink-2, #B8C6DA)}
+/* FE-03: the glass overlay bar is one line — the plate follows its rules */
+body.overlay .bdd-one{font-size:15px; margin-top:6px; padding:6px 10px}
+body.overlay.barmode #ovDebrief .bdd-one{font-size:14px; margin:0; padding:3px 8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0}
+/* FE-06: during a match the cards fold to their headers — the new lines too */
+[data-state=live] body.board #bdWeekly .bdw-air, [data-state=live] body.board #bdDebrief .bdd-one{ display:none !important; }
 .bdd-src{font-size:12px; color:var(--muted); margin-top:8px; letter-spacing:var(--gt-track-label)}
 .bd-debrief.session{border-color:var(--gt-cyan-dk)}
 .bd-debrief.session .bdd-head{color:var(--blue)}
@@ -887,6 +910,18 @@ body.board #focusbanner, body.overlay #focusbanner, body.rankview #focusbanner{d
   font-size:12.5px; font-weight:800; letter-spacing:.06em; line-height:1.45;
   align-items:center; gap:10px}
 #sapibanner.on{display:flex}
+/* Forbindelses-pladen (22/9, audit BL-10): KUN paa boardet og KUN naar noget
+   er galt — headeren med status er skjult dér, saa en doed tracker saa ud som
+   et roligt board med gamle kort. Roed + moerk tekst naar trackeren er vaek
+   (intet optages); en afdaempet chip naar spillet ikke er forbundet. */
+#linkbanner{display:none}
+body.board #linkbanner.on{display:flex; align-items:center; gap:10px; padding:9px 14px;
+  border-radius:var(--gt-r-2); font-size:12.5px; font-weight:800; letter-spacing:.06em; line-height:1.45}
+body.board #linkbanner.down{color:var(--gt-ink-on-lit);
+  background:linear-gradient(180deg, rgba(255,255,255,.22) 0%, transparent 40%), linear-gradient(180deg, var(--gt-red), var(--gt-red-dk));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.40), inset 4px 0 0 rgba(4,6,10,.55), var(--gt-e-2)}
+body.board #linkbanner.nogame{color:var(--gt-ink-2); font-weight:700; background:rgba(8,13,24,.78);
+  border:1px solid rgba(150,175,210,.18)}
 body.overlay #sapibanner{font-size:10.5px; padding:6px 9px; letter-spacing:.03em}
 /* Boardet: fast plads oeverst via #topstack (BOARD-STAKKEN nedenfor). */
 
@@ -988,6 +1023,10 @@ body.overlay .bdf-pack{font-size:11px; padding:3px 8px; margin-top:6px}
  * Gul emissiv plade (pause) / rød (stop) med mørk stencil-tekst (DS-regel 1).
  * Tom slot fylder intet; skiltet ryddes af resetMatch eller ✕. */
 #pausecard:empty, #bdPause:empty, #ovPause:empty{display:none}
+/* Hver flade viser kun sin egen plade (22/9, audit BL-02): den body-niveau
+   #pausecard stod OGSAA paa board/overlay, over #board (height 100vh), saa
+   skiltet stod to gange og boardets bund blev klippet ~90 px af. */
+body.board #pausecard, body.overlay #pausecard{display:none !important}
 .pausecard{position:relative; margin:12px 0 0; padding:10px 42px 11px 16px;
   background:var(--warn-raw); color:var(--gt-ink-on-lit);
   border:1px solid var(--gt-yellow-dk); border-radius:var(--radius);
@@ -1057,7 +1096,8 @@ body.overlay .ov-gas{flex:none; color:var(--ink2); font-size:11px; white-space:n
 body.overlay .ov-pow{flex:none; color:var(--warn); font-size:11px; white-space:nowrap}
 body.overlay .ov-pow .gi{vertical-align:-.14em; margin-right:.15em}
 body.overlay .ov-wait{display:flex; align-items:center; justify-content:center; gap:8px; padding:18px 0; color:var(--muted); font-size:12px; letter-spacing:var(--gt-track-label); text-transform:uppercase}
-body.overlay .ov-wait .dot{width:8px; height:8px; border-radius:50%; background:var(--warn-raw); animation:pulse 1.4s infinite}
+/* fast prik (14/9): overlayet ligger oven på spillet — ingen uendelig animation der */
+body.overlay .ov-wait .dot{width:8px; height:8px; border-radius:50%; background:var(--warn-raw)}
 /* Lobbyens rank som egen brik. I bjælken er spillerrækkerne skjult, så
    emblemerne ville aldrig nå frem dér — og de er netop dét, man vil vide før
    kickoff. Panel-udgaven viser rækker med chips i forvejen, så dér er den
@@ -1077,8 +1117,9 @@ body.overlay .bdd-line{font-size:15px; margin-top:6px}
 body.overlay .bdd-src{font-size:9.5px; margin-top:5px}
 
 /* ---------- motion preference ----------
- * ds.css already collapses durations; this also stops the two infinite pulses,
- * which would otherwise keep flashing at .01ms and read as a hard flicker. */
+ * ds.css already collapses durations; this also stops the status pill's infinite
+ * pulse, which would otherwise keep flashing at .01ms and read as a hard flicker.
+ * (The board and overlay waiting dots have been static since 14/9.) */
 /* ---- Bjælke-overlay (brugerkrav 31/7): er VINDUET lavt (< 180 px), lægger
    overlayet sig som én vandret stribe — fuld bredde i bunden af skærmen, ikke
    højere end boost-meteret. Små ikoner + donut-ring i stedet for paneler.
@@ -1177,7 +1218,7 @@ body.overlay .bdd-src{font-size:9.5px; margin-top:5px}
 
 /* Slot-opdeling: hvert vindue viser sin del. Fokus-kortet bor for sig selv i
    hjørnet, resten (debrief, score, modstander-rank, egen række) i bunden. */
-body.overlay.slot-focus #ovDebrief, body.overlay.slot-focus #ovLive{display:none}
+body.overlay.slot-focus #ovDebrief, body.overlay.slot-focus #ovLive, body.overlay.slot-focus #ovPause{display:none}
 body.overlay.slot-bar #ovFocus{display:none}
 /* Under selve kampen skal hjørnet være tomt (brugerønske 23/8): kortet siger
    alligevel intet nyt, mens man spiller, og ruden melder sig tom, så værten
@@ -1198,7 +1239,7 @@ body.overlay.glass #ovLive{gap:14px}
 body.overlay.glass .bdf-ring::before{background:var(--card)}
 
 @media (prefers-reduced-motion: reduce){
-  .statuspill .dot, .bd-wait .dot, body.overlay .ov-wait .dot{animation:none; opacity:1}
+  .statuspill .dot{animation:none; opacity:1}   /* board- og overlay-prikkerne er faste siden 14/9 */
   .feed li, .goalflash.show, .winbanner.show{animation:none}
   *,*::before,*::after{transition-duration:.01ms !important}
 }
@@ -1725,12 +1766,9 @@ body.nomatch .ballrow::after, body.nomatch .ballrow::before{ opacity:0; }
 }
 /* filter:brightness paa en fuld plade er en malings-pass; et lysere
  * gradientstop koster ingenting. */
-#focusbanner:hover{
-  filter:none;
-  background-image:
-    linear-gradient(180deg, rgba(255,255,255,.34) 0%, rgba(255,255,255,.08) 26%, transparent 52%),
-    linear-gradient(180deg, var(--focus-raw) 0%, var(--focus-dim) 100%);
-}
+/* (22/9, audit UI-05) NITRO-hoveren her vandt over FULD GAS-striben laengere
+ * nede (hoejere specificitet) og satte den fulde magenta plade tilbage med lys
+ * tekst paa ~2:1 — den flade bjaelke ejeren afviste. Hoveren bor nu hos striben. */
 #focusbanner .fb-label{ font-stretch:72%; font-weight:800; letter-spacing:.26em; opacity:.82; }
 #focusbanner .fb-aim{ font-stretch:88%; font-weight:850; font-size:19px; letter-spacing:.03em; }
 #focusbanner .fb-live{ background:rgba(4,6,10,.38); font-stretch:80%; font-weight:800;
@@ -1930,6 +1968,9 @@ body.board{
     url('skin-stadium.jpg') center top / 100% auto no-repeat,
     var(--nt-asphalt);
   background-attachment:fixed;
+  /* shorthand'en nulstiller IKKE blend-listen fra body:not(.overlay): stadionet
+   * fik soft-light mod naesten sort og forsvandt (22/9, audit BL-16) */
+  background-blend-mode:normal;
 }
 body.board #board{ padding:26px 30px 22px; gap:16px; }
 .bd-top{
@@ -2105,6 +2146,12 @@ body.overlay .card{ background-image:none; box-shadow:var(--gt-e-1); }
 .pitchradar .chip.warn{color:#F85149; border-color:rgba(248,81,73,.45)}
 .pitchradar .chip.air{color:#FFB255}
 .bdf-pack .pfx, .fb-pack .pfx{font-weight:800; color:var(--st-line); margin-right:4px}
+/* Luftspils-linjen paa ugekortet (22/9): tal uden dom — ingen pil, ingen farve */
+.bdw-air{margin-top:8px; font-size:13px; color:var(--gt-ink-2, #B8C6DA); display:flex; flex-wrap:wrap; gap:4px 8px; align-items:baseline}
+.bdw-air .gi{width:13px; height:13px; align-self:center}
+.bdw-air .l{font-weight:800; letter-spacing:.14em; font-size:11px; color:var(--gt-ink-3, #8FA0B8)}
+.bdw-air b{color:var(--gt-ink-1, #EAF2FF); font-weight:800}
+.bdw-air .n{color:var(--gt-ink-3, #8FA0B8)}
 .pitchtime{display:flex; align-items:center; gap:12px}
 .pitchtime input[type=range]{flex:0 0 150px; accent-color:var(--st-line); cursor:pointer}
 .pitchtime input[type=range]:focus-visible{outline:2px solid var(--st-line); outline-offset:3px}
@@ -2254,7 +2301,12 @@ body.final .sb-sub{ color:var(--gt-ink-2); letter-spacing:.18em; }
 #focusbanner .fb-target, #focusbanner .fb-pack{
   flex-basis:auto; color:var(--gt-ink-3); background:none; box-shadow:none;
 }
+#focusbanner .fb-target{ opacity:1; }
 #focusbanner .fb-live{ background:rgba(4,6,10,.5); color:var(--st-line); }
+/* hover: samme stribe, lidt mere lys i venstre side — teksten skifter aldrig farve */
+#focusbanner:hover{ filter:none;
+  background:linear-gradient(90deg, rgba(214,31,126,.42) 0%, rgba(214,31,126,.08) 44%, transparent 72%); }
+#focusbanner:focus-visible{ outline:2px solid #FF9AD0; outline-offset:2px; }
 
 /* ── HEADEREN paa EEN linje ──
  * Med seks menuknapper braekkede den til to linjer og aad 40 px af de 877.
@@ -2458,10 +2510,18 @@ body.board #bdWeekly{ max-height:24vh; }
 [data-state=live] body.board #bdDebrief .dc-tape,
 [data-state=live] body.board #bdDebrief .dc-line,
 [data-state=live] body.board #bdDebrief .dc-src,
+/* boardets egen markup (22/9, audit BL-14): kurven er .cv-*, linjerne .bdd-* */
+[data-state=live] body.board #bdDebrief .cv-hd,
+[data-state=live] body.board #bdDebrief .cv-svg,
+[data-state=live] body.board #bdDebrief .cv-ft,
+[data-state=live] body.board #bdDebrief .bdd-line,
+[data-state=live] body.board #bdDebrief .bdd-src,
+[data-state=live] body.board #bdWeekly .bdd-src,
 [data-state=live] body.board #bdWeekly .bdw-rows,
 [data-state=live] body.board #bdWeekly .bdw-chip,
 [data-state=live] body.board #bdWeekly .bdw-proof{ display:none !important; }
 [data-state=live] body.board #bdFocus .bdf-aim{ font-size:17px; margin-top:3px; }
+[data-state=live] body.board #bdFocus .bdf-pack{ flex-wrap:wrap; white-space:nowrap; row-gap:2px; }
 [data-state=live] body.board #bdFocus,
 [data-state=live] body.board #bdDebrief,
 [data-state=live] body.board #bdWeekly{ max-height:15vh; align-self:start; }
@@ -2519,9 +2579,10 @@ body.board #board{ container-type:size; container-name:bdboard; }
     gap:clamp(7px, 1.67cqh, 20px);
     max-height:none;
   }
-  .bd-badge, .bd-badge img, .bd-badge svg{
+  .bd-badge, .bd-badge img, .bd-badge svg, .bd-unk{
     width:clamp(28px, 6.16cqh, 76px); height:clamp(28px, 6.16cqh, 76px);
   }
+  .bd-unk{ font-size:clamp(14px, 2.75cqh, 34px); }   /* FE-07 */
   .bd-name{ font-size:clamp(15px, 2.68cqh, 33px); }
   .bd-ptsv{ font-size:clamp(15px, 2.77cqh, 34px); }
   .bd-meta{ font-size:clamp(10px, 1.47cqh, 18px); }
@@ -2534,6 +2595,61 @@ body.board #board{ container-type:size; container-name:bdboard; }
   .bd-tname{ font-size:clamp(11px, 1.30cqh, 16px); padding:clamp(3px, .65cqh, 8px) 16px; }
 }
 body.board #board{ padding:clamp(8px, 1.91vh, 26px) 30px clamp(6px, 1.61vh, 22px); gap:clamp(6px, 1.17vh, 16px); }
+
+/* STAAENDE BOARD (22/9, audit BL-05/06). Ejerens board er 1080x1920, men hvert
+ * loft ovenfor er sat til liggende 1080p: i portraet stod alle maal ved loftet,
+ * og ~650 px under en 3v3-lobby var tomme. Her loeftes KUN stoerrelserne — samme
+ * pladser, samme raekkefoelge (brugerens dom 27/8: strukturen flyttes ikke).
+ * Tallene mellem kampene (tapen, ugens raekker) vokser mest: det er dem han
+ * laeser; prosaen er det ikke. Liggende boards er uroert. */
+@container bdboard (orientation: portrait){
+  .bd-row{ padding:clamp(3px, 1.10cqh, 18px) clamp(11px, 1.1cqw, 22px); }
+  .bd-badge, .bd-badge img, .bd-badge svg, .bd-unk{
+    width:clamp(28px, 5.0cqh, 96px); height:clamp(28px, 5.0cqh, 96px);
+  }
+  .bd-name{ font-size:clamp(15px, 2.2cqh, 42px); }
+  .bd-ptsv{ font-size:clamp(15px, 2.2cqh, 42px); }
+  .bd-meta{ font-size:clamp(10px, 1.15cqh, 22px); }
+  .bd-nums{ font-size:clamp(10px, 1.05cqh, 20px); }
+  .bd-score{ font-size:clamp(32px, 5.7cqh, 110px); }
+  .bd-clock{ font-size:clamp(20px, 3.5cqh, 68px); }
+  .bd-tname{ font-size:clamp(11px, 1.0cqh, 19px); }
+  .dc-tape{ font-size:clamp(12px, .95cqh, 18px); }
+  .dc-tape td{ padding:clamp(3px, .36cqh, 7px) 0; }
+  .dc-tape .tp-hd td{ font-size:clamp(10px, .68cqh, 13px); }
+  .bdw-row{ font-size:clamp(14px, .92cqh, 18px); }
+  .bdw-row .n{ font-size:clamp(12px, .78cqh, 15px); }
+  .bdw-chip{ font-size:clamp(11.5px, .74cqh, 14px); }
+  .bdw-air{ font-size:clamp(13px, .86cqh, 16px); }
+  .cv-hd, .cv-ft{ font-size:clamp(10px, .68cqh, 13px); }
+  .cv-key{ font-size:clamp(9.5px, .62cqh, 12px); }
+  .bdd-src{ font-size:clamp(10px, .62cqh, 12px); }
+  body.board .bdd-head{ font-size:clamp(11px, .7cqh, 13.5px); }
+  /* mellem kampene: lobby-feltet reserverer ikke 44vh tom plads ("Waiting for match"
+   * efter en genstart) mens kortene med tallene klemmes til indre scroll; det fylder
+   * stadig resten ud og viser den sidste lobby helt. Kortenes lofter loeftes lidt. */
+  html:not([data-state=live]) body.board #bdLive{ min-height:auto; }
+  body.board #bdFocus{ max-height:24vh; }
+  body.board #bdDebrief{ max-height:40vh; }
+  body.board #bdWeekly{ max-height:30vh; }
+  /* Mellem kampene (11/12): de tre laesekort fylder kun ~2/3 af den staaende
+   * skaerm, og tallene skal laeses paa afstand. Kun idle uden sidste lobby
+   * ("Waiting for match" staar alene i bunden): raekker, tal og
+   * dom-linjer vokser glidende (~30 % ved 1920 px); dagens stoerrelser er bunden,
+   * og hierarkiet er det samme. Ingen plads, raekkefoelge eller bredde flytter sig. */
+  @container bdboard (min-height: 1352px){
+  html:not([data-state=live]) body.board #board:has(#bdLive > .bd-wait) #bdDebrief .dc-tape{ font-size:clamp(12px, 1.235cqh, 23.1px); }
+  html:not([data-state=live]) body.board #board:has(#bdLive > .bd-wait) #bdDebrief .dc-tape tr:not(.tp-hd) td{ padding:clamp(3px, .56cqh, 10.5px) 0; }
+  html:not([data-state=live]) body.board #board:has(#bdLive > .bd-wait) #bdDebrief .bdd-line{ font-size:clamp(24px, 1.667cqh, 31.2px); margin-top:clamp(10px, .7cqh, 13px); }
+  html:not([data-state=live]) body.board #board:has(#bdLive > .bd-wait) #bdWeekly .bdw-sum{ font-size:clamp(20px, 1.39cqh, 26px); }
+  html:not([data-state=live]) body.board #board:has(#bdLive > .bd-wait) #bdWeekly .bdw-row{ font-size:clamp(14px, 1.196cqh, 22.4px); padding:clamp(6px, .52cqh, 9.7px) 0; }
+  html:not([data-state=live]) body.board #board:has(#bdLive > .bd-wait) #bdWeekly .bdw-row .n{ font-size:clamp(12px, 1.015cqh, 19px); }
+  html:not([data-state=live]) body.board #board:has(#bdLive > .bd-wait) #bdFocus .bdf-why{ font-size:clamp(12.5px, .868cqh, 16.25px); }
+  html:not([data-state=live]) body.board #board:has(#bdLive > .bd-wait) #bdFocus .bdf-target{ font-size:clamp(12px, .833cqh, 15.6px); }
+  html:not([data-state=live]) body.board #board:has(#bdLive > .bd-wait) #bdFocus .bdf-quote{ font-size:clamp(11.5px, .8cqh, 14.95px); }
+  html:not([data-state=live]) body.board #board:has(#bdLive > .bd-wait) #bdDebrief{ max-height:52vh; }
+  }
+}
 
 /* Typografien paa boardet er skruet op til at blive laest paa afstand. Naar
  * kortene skal presses sammen, er det stoerrelsen der maa give sig — ikke
@@ -2559,6 +2675,51 @@ body.board .bdd-quote, body.board .bdf-quote{ font-size:11.5px; margin-top:5px; 
   .themerow button[aria-pressed=true]{ border:2px solid Highlight; }
   .themerow button .sw{ background:CanvasText !important; }
 }
+
+/* ══ FIRST RUN (UI 5.5, 22/9, audit UI-09) ════════════════════════════════
+ * A new tester's first look was an empty scoreboard and two empty team boxes
+ * with nothing saying what to do. The guide lies ON TOP of the empty boxes
+ * (absolute, inside #win-teams), so no box moves, and it is gone the moment a
+ * match is on screen. With rows on screen and nobody picked, it shrinks to a
+ * pill over the blue header's empty right side; clicks pass through it. */
+#win-teams{position:relative}
+#firstRun{position:absolute; z-index:3}
+#firstRun[hidden]{display:none}
+#firstRun[data-mode=card]{top:0; left:0; right:0; display:flex; justify-content:center; padding:44px 12px 0}   /* hangs below the two team headers, over the empty rows */
+#firstRun .fr-card{max-width:540px; width:100%; padding:16px 18px 14px;
+  background:linear-gradient(180deg,var(--gt-pl-2,#1B2029),var(--gt-pl-1,#14181F));
+  border:1px solid var(--gt-edge-bezel,#4A5568); border-radius:var(--gt-r-3,5px);
+  box-shadow:0 12px 30px -12px rgba(0,0,0,.85)}
+#firstRun .fr-card h3{margin:0 0 8px; font-size:12.5px; letter-spacing:.16em; text-transform:uppercase; color:var(--ink)}
+#firstRun .fr-card ol{margin:0 0 12px 20px; padding:0; font-size:13.5px; line-height:1.5; color:var(--ink)}
+#firstRun .fr-card li{margin:3px 0}
+#firstRun .fr-card li.done{color:var(--muted); text-decoration:line-through}
+#firstRun .fr-foot{display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; font-size:12px; color:var(--muted)}
+#firstRun[data-mode=pick]{top:5px; left:calc(50% - 7px); transform:translateX(calc(-100% - 8px)); pointer-events:none}
+#firstRun .fr-pill{display:inline-block; padding:3px 9px; border-radius:3px; font-size:10.5px; font-weight:800;
+  letter-spacing:.12em; text-transform:uppercase; color:var(--gt-ink-on-lit,#07090C); background:var(--warn,#FFC94A);
+  white-space:nowrap}
+@media(max-width:760px){ #firstRun[data-mode=pick]{left:auto; right:8px; transform:none} }
+body.board #firstRun, body.overlay #firstRun, body.rankview #firstRun{display:none}
+
+/* ══ FOCUS, LAST ON PURPOSE (UI 5.5, 22/9, audit UI-14) ═══════════════════
+ * Three CSS generations (DS, NITRO, FULD GAS) each set box-shadow on the lit
+ * buttons further down than the focus rule at the top. On equal specificity
+ * the later rule won, so Save / Connect / Apply, the selected rank tab and
+ * the pause card's close button had no visible focus at all (WCAG 2.4.7).
+ * Higher specificity AND last in the file: a white outline over a dark gap,
+ * readable on the cyan face and on the dark page alike. */
+button.primary:focus-visible,
+.rg-tabs button:focus-visible, .rg-tabs button.on:focus-visible,
+#trModal button:focus-visible, #trModal #trYes:focus-visible,
+.pausecard .pc-x:focus-visible, #dock .dockhead .x:focus-visible{
+  outline:2px solid #FFFFFF; outline-offset:2px;
+  box-shadow:0 0 0 4px #07090C;
+}
+/* Report links (audit UI-06): the path used to be plain text you had to retype. */
+.bdd-src a.replink{color:var(--gt-cyan-ink, #5FEBFF); text-decoration:underline;
+  text-underline-offset:2px; text-decoration-thickness:1px; word-break:break-all}
+.bdd-src a.replink:hover{color:#FFFFFF}
 </style>
 </head>
 <script>
@@ -3012,12 +3173,12 @@ try{ var _t = localStorage.getItem('rlls.theme.v1');
   </div>
   <div class="spacer"></div>
   <div class="viewbtns" id="viewbtns">
-    <button data-pv="coach">Coach</button>
-    <button data-pv="session">Session</button>
-    <button data-pv="focus">Focus</button>
-    <button data-pv="weekly">Weekly</button>
-    <button data-pv="pitch" id="btnPvPitch">Pitch</button>
-    <button data-pv="setup" id="btnPvSetup">Setup</button>
+    <button data-pv="coach" aria-controls="dock" aria-expanded="false">Coach</button>
+    <button data-pv="session" aria-controls="dock" aria-expanded="false">Session</button>
+    <button data-pv="focus" aria-controls="dock" aria-expanded="false">Focus</button>
+    <button data-pv="weekly" aria-controls="dock" aria-expanded="false">Weekly</button>
+    <button data-pv="pitch" id="btnPvPitch" aria-controls="dock" aria-expanded="false">Pitch</button>
+    <button data-pv="setup" id="btnPvSetup" aria-controls="dock" aria-expanded="false">Setup</button>
   </div>
   <span class="statuspill" id="status"><span class="dot"></span><span id="statusText">Starting…</span></span>
   <button id="btnTheme" title="Change appearance"><svg class="gi" aria-hidden="true"><use href="#gi-hex"></use></svg><span class="btn-label" id="btnThemeLbl">Cockpit</span></button>
@@ -3040,6 +3201,9 @@ try{ var _t = localStorage.getItem('rlls.theme.v1');
      males af updateSapiBanner() på `_statsapi`- og `_bridge`-events. -->
 <div id="sapibanner" role="status"></div>
 
+<!-- FORBINDELSES-PLADEN (22/9): tom og skjult; males af paintLink(). Kun boardet. -->
+<div id="linkbanner" role="status"></div>
+
 <!-- OVERLAY-CHIP (7/9): vaertens fullscreen-vagt. Tom og skjult indtil
      overlay-status.json siger fullscreen:true; males af initOverlayFsChip(). -->
 <div id="ovfsbanner" role="status"></div>
@@ -3052,7 +3216,7 @@ try{ var _t = localStorage.getItem('rlls.theme.v1');
 <!-- Det faste panel (10/8): ovenpå indholdet, aldrig i layoutflowet. Indholdet
      skiftes af de fire knapper; position og adfærd er ens for alle fire. -->
 <div id="dock" hidden>
-  <div class="dockhead"><h2 id="dockTitle"></h2><button class="x" id="dockClose">✕</button></div>
+  <div class="dockhead"><h2 id="dockTitle"></h2><button class="x" id="dockClose" aria-label="Close">✕</button></div>
   <div id="dockBody"></div>
 </div>
 
@@ -3097,6 +3261,7 @@ try{ var _t = localStorage.getItem('rlls.theme.v1');
       <div class="thead" id="t1head">Orange</div>
       <table id="t1table"></table>
     </div>
+    <div id="firstRun" hidden></div>
   </div>
 
   <div class="ballrow" id="ballrow">
@@ -3222,7 +3387,7 @@ try{ var _t = localStorage.getItem('rlls.theme.v1');
       <div class="body">
         <ol>
           <li>Close Rocket League.</li>
-          <li>Open <code>DefaultStatsAPI.ini</code> in<br><code>&lt;install dir&gt;\TAGame\Config\</code></li>
+          <li>Open <code>TAStatsAPI.ini</code> in<br><code>&lt;install dir&gt;\TAGame\Config\</code><br>(<code>DefaultStatsAPI.ini</code> if you don't have that file)</li>
           <li>Set <code>PacketSendRate</code> to <code>120</code> (0 = disabled) and keep <code>Port</code> at <code>49123</code>.</li>
           <li>Start the game — the tracker connects automatically when a match is running.</li>
         </ol>
@@ -3248,7 +3413,7 @@ try{ var _t = localStorage.getItem('rlls.theme.v1');
           <li>In a <b>private browser window</b>, open <a id="psyLoginLink" href="#" target="_blank" rel="noopener" hidden>the Epic login page</a><span id="psyLoginTxt">the Epic login page</span> and sign in as that account.</li>
           <li>The page then shows a short JSON text — copy the <code>authorizationCode</code> value (or the whole text) and paste it here.</li>
         </ol>
-        <div class="setrow"><label>Auth code</label><input id="setPsyCode" type="password" placeholder='authorizationCode' autocomplete="off"></div>
+        <div class="setrow"><label for="setPsyCode">Auth code</label><input id="setPsyCode" type="password" placeholder='authorizationCode' autocomplete="off"></div>
         <div class="setrow"><button id="btnPsyConnect" class="primary">Connect reader account</button><button id="btnPsyLogout" style="display:none">Disconnect</button><span id="psyState" style="font-size:11px;color:var(--muted)"></span></div>
         <p style="margin-top:6px">The login is stored on this machine only (<code>psynet-auth.json</code>) and renews itself while the tracker is in use. What leaves this machine: the reader account's login and the player ids of the lobby.</p>
         <h4 style="margin:14px 0 4px">Fallback: RapidAPI key</h4>
@@ -3263,19 +3428,19 @@ try{ var _t = localStorage.getItem('rlls.theme.v1');
         <p style="margin-top:6px">The free plan allows <b>10 lookups per day</b>, and a 3v3 lobby
         holds six players — so an answer is kept for 30 days, and opponents are looked up before
         teammates.</p>
-        <div class="setrow"><label>API key</label><input id="setRankKey" type="password" placeholder="X-RapidAPI-Key" autocomplete="off"></div>
+        <div class="setrow"><label for="setRankKey">API key</label><input id="setRankKey" type="password" placeholder="X-RapidAPI-Key" autocomplete="off"></div>
         <div class="setrow"><button id="btnSaveRankKey" class="primary">Save key</button><span id="rankKeyState" style="font-size:11px;color:var(--muted)"></span></div>
-        <p style="margin-top:6px">The key is stored only in this browser and used only for rank lookups via the local server. Without a key, badges show <code>?</code> (your own badge still uses your Rank card).</p>
+        <p style="margin-top:6px">The key is stored on this PC (in the tracker's rank-cache.json) so every window can use it, and it is used only for rank lookups via the local server. Save an empty field to remove it. Without a key, badges show <code>?</code> (your own badge still uses your Rank card).</p>
       </div>
     </details>
     <details>
       <summary><svg class="gi" aria-hidden="true"><use href="#gi-chevron-right"></use></svg>Speed units</summary>
       <div class="body">
         <p>The game reports car speed in whatever unit its own <em>Interface &rarr; metric/imperial</em> setting uses. Auto reads it off the game's own supersonic threshold; set it yourself if you would rather not wait for that.</p>
-        <div class="setrow"><label>Unit</label>
+        <div class="setrow"><label for="setUnit">Unit</label>
           <select id="setUnit">
             <option value="auto">Auto</option>
-            <option value="kmh">km/t</option>
+            <option value="kmh">km/h</option>
             <option value="mph">mph</option>
             <option value="uus">uu/s</option>
           </select>
@@ -3287,8 +3452,8 @@ try{ var _t = localStorage.getItem('rlls.theme.v1');
     <details>
       <summary><svg class="gi" aria-hidden="true"><use href="#gi-chevron-right"></use></svg>Connection settings</summary>
       <div class="body">
-        <div class="setrow"><label>Host</label><input id="setHost" value="localhost"></div>
-        <div class="setrow"><label>Port</label><input id="setPort" value="49123" type="number"></div>
+        <div class="setrow"><label for="setHost">Host</label><input id="setHost" value="localhost" placeholder="localhost"></div>
+        <div class="setrow"><label for="setPort">Port</label><input id="setPort" value="49123" type="number" placeholder="49123"></div>
         <div class="setrow"><button id="btnApply" class="primary">Apply &amp; reconnect</button></div>
       </div>
     </details>
@@ -3417,6 +3582,11 @@ try{ document.documentElement.lang = LANG; }catch(e){}
   }).catch(() => {});
 }catch(e){} })();
 const T = LANG === 'en' ? {
+  frTitle: 'Waiting for your first match', frTitle2: 'One click left',
+  frSteps: ['Start Rocket League.', 'Play a match, any mode. The scoreboard and both teams fill in by themselves.',
+            'Click your own name in the team list once, so the coach knows who you are.'],
+  frSetup: 'Open Setup', frNote: 'Nothing arriving? Setup has the Stats API steps.',
+  frPick: 'Click your own row',
   measure: 'MEASURE', tonight: 'TONIGHT', normal: 'YOUR NORMAL', standard: 'STANDARD', seededTag: 'judged against the standard',
   avg: ' avg', peak: ' fastest moment',
   curve: 'SPEED THROUGH THE MATCH', mine: 'your goals', them: 'theirs',
@@ -3429,8 +3599,18 @@ const T = LANG === 'en' ? {
   now: 'NOW', onTarget: 'ON TARGET', underTarget: 'BELOW TARGET',
   train: 'TRAIN TODAY', copied: 'COPIED ✓', copyHint: 'Click: copy the training code',
   pauseSign: 'TAKE 5?', stopSign: 'CONSIDER STOPPING',
+  linkDown: 'TRACKER OFFLINE — NOT RECORDING. START RL LIVE TRACKER.', linkNoGame: 'GAME NOT CONNECTED',
+  noLadder: 'no ladder rank in this mode', rankUnknown: 'Rank not known yet',
+  callMomentum: 'MOMENTUM — KEEP PUSHING AFTER KICKOFF', callReset: 'RESET — WIN FIRST TOUCH, CLEAR THE ZONE',
+  callPress: 'PRESS NOW — MAN ADVANTAGE (~3s)', callDown: 'YOU ARE DOWN A CAR — COVER THE GOAL',
+  callPressure: 'PRESSURE ON · {p}% OF TOUCHES IN THEIR HALF', callPinned: 'PINNED · {p}% OF TOUCHES IN YOUR HALF',
+  waitMatch: 'Waiting for match…', overtime: 'OVERTIME', finalLast: 'FINAL — LAST MATCH', pts: 'PTS',
+  avgW: 'avg', maxW: 'max', touchesW: 'TOUCHES', vsW: 'VS', debriefHead: 'DIRECTOR · DEBRIEF',
+  rankLimit: 'Rank unknown — daily lookup limit reached', rankUnavail: 'Rank unavailable', rankLooking: 'Looking up rank…',
+  rankLimitS: 'rank: lookup limit', rankUnavailS: 'rank: unavailable', rankLookingS: 'rank: looking up…',
+  rankChipHint: 'Rank unknown — connect a reader account (or add a key) under Setup',
   sapiFixed: 'A GAME UPDATE HAD TURNED OFF THE STATS FEED — FIXED. RESTART ROCKET LEAGUE.',
-  sapiManual: 'THE STATS FEED IS OFF (PacketSendRate=0) AND COULD NOT BE FIXED AUTOMATICALLY — SET IT TO 120 IN DefaultStatsAPI.ini AND RESTART THE GAME.',
+  sapiManual: 'THE STATS FEED IS OFF (PacketSendRate=0) AND COULD NOT BE FIXED AUTOMATICALLY — SET IT TO 120 IN TAStatsAPI.ini (OR DefaultStatsAPI.ini) AND RESTART THE GAME.',
   updNew: 'NEW VERSION READY', updOpen: 'click: open the download page',
   thBtnTitle: 'Change appearance',
   ovBtnTitle: 'Put the cards on top of the game (they appear once Rocket League is running)',
@@ -3441,7 +3621,7 @@ const T = LANG === 'en' ? {
    * skal sige PRÆCIS hvad et ja betyder, og at et nej betyder nul upload. */
   trTitle: 'JOIN THE TEST ROUND?',
   trBody: 'This tracker is in a small test round. If you join, it uploads your match reports in the background — the match digests, coaching reports and coach profile this app writes in its own folder, plus daily open-counts — to the developer (collect.gitato.net), so the coaching can be calibrated on more players than one.',
-  trBody2: 'Everything it sends is plain JSON/HTML in this folder (matches\\, reports\\) — you can read exactly what leaves your PC. It never sends keys or anything outside this folder. If you skip, nothing is ever uploaded: the tracker works exactly the same, fully local.',
+  trBody2: 'Everything it sends is plain JSON/HTML in this folder (matches\\, reports\\), so you can read exactly what it uploads. It never sends keys or anything outside this folder. If you skip, none of these files are uploaded and the tracker works the same. Rank lookups for the players in your lobby still go to collect.gitato.net (README.txt says how to turn that off).',
   trName: 'Name/alias (optional)', trYes: 'Join the test round', trNo: 'No thanks — keep everything local',
   trErr: 'Could not save the choice — try again.',
   fbChip: 'FEEDBACK', fbTitle: 'FEEDBACK TO THE DEVELOPER',
@@ -3469,12 +3649,12 @@ const T = LANG === 'en' ? {
   ovFocusLbl: "Show today's focus",
   ovFocusHint: 'The strip with the target and how you stand right now. Off, the overlay keeps the score, the lobby and your touches.',
   thTitle: 'Appearance',
-  thBlurb: 'Four skins. They change the layout, not just the colour — the same numbers, weighted differently.',
+  thBlurb: 'Four skins. Colour and material only — the layout stays put.',
   thNames: { broadcast:'Esport broadcast', cockpit:'Car cockpit', arcade:'Arcade poster', radar:'Technical radar' },
-  thHints: { broadcast:'Calm, TV-like. The scorebug owns the top.',
-             cockpit:'Arcs instead of boxes. Graphite, redline, instruments.',
-             arcade:'Loudest. Skewed banner, huge digits, hard contrast.',
-             radar:'Inverts the order — the pitch radar becomes the hero.' },
+  thHints: { broadcast:'The original look: steel-blue plates, cyan accent, cut corners.',
+             cockpit:'Graphite and brushed metal, rounded plates, warm accent, redline on the meters.',
+             arcade:'Flat and loud: purple plates, pink edge, outlined score digits.',
+             radar:'Measuring gear: phosphor green, hairline boxes, scanlines. Team colours stay.' },
   pitchLive: 'The pitch radar is drawn when the match ends — it is not live data.',
   pitchDots: '{d} with exact position',
   /* vinduet (8/9): session · week · all; the count line says what lies in the goal mouth, off the pitch and over the cap */
@@ -3531,6 +3711,11 @@ const T = LANG === 'en' ? {
   pvMatches: ' matches', pvNormally: 'normally ', pvRankFlat: 'flat within the week',
   pvGoalsShots: ' goals / ', pvShots: ' shots'
 } : {
+  frTitle: 'Venter på din første kamp', frTitle2: 'Ét klik tilbage',
+  frSteps: ['Start Rocket League.', 'Spil en kamp, hvilken som helst. Scoretavlen og begge hold fylder sig selv ud.',
+            'Klik én gang på dit eget navn i holdlisten, så coachen ved, hvem du er.'],
+  frSetup: 'Åbn Setup', frNote: 'Kommer der ingenting? Setup har trinene til Stats API.',
+  frPick: 'Klik på din egen række',
   measure: 'MÅLING', tonight: 'I AFTEN', normal: 'DIN NORMAL', standard: 'STANDARD', seededTag: 'dømt mod standarden',
   avg: ' i snit', peak: ' hurtigste øjeblik',
   curve: 'FART GENNEM KAMPEN', mine: 'dine mål', them: 'deres',
@@ -3543,8 +3728,18 @@ const T = LANG === 'en' ? {
   now: 'NU', onTarget: 'PÅ MÅL', underTarget: 'UNDER MÅL',
   train: 'TRÆN I DAG', copied: 'KOPIERET ✓', copyHint: 'Klik: kopiér trænings-koden',
   pauseSign: 'PAUSE — 5 MINUTTER?', stopSign: 'OVERVEJ AT STOPPE',
+  linkDown: 'TRACKEREN ER NEDE — INTET OPTAGES. START RL LIVE TRACKER.', linkNoGame: 'SPILLET ER IKKE FORBUNDET',
+  noLadder: 'ingen rangstige i denne mode', rankUnknown: 'Rang endnu ukendt',
+  callMomentum: 'MOMENTUM — BLIV VED EFTER KICKOFF', callReset: 'NULSTIL — VIND FØRSTE TOUCH, RYD ZONEN',
+  callPress: 'PRES NU — I ER EN MAND MERE (~3s)', callDown: 'I ER EN BIL NEDE — DÆK MÅLET',
+  callPressure: 'PRES PÅ · {p}% AF BERØRINGERNE PÅ DERES HALVDEL', callPinned: 'PRESSET · {p}% AF BERØRINGERNE PÅ JERES HALVDEL',
+  waitMatch: 'Venter på kamp…', overtime: 'OVERTID', finalLast: 'SLUT — SIDSTE KAMP', pts: 'PT',
+  avgW: 'snit', maxW: 'maks', touchesW: 'BERØRINGER', vsW: 'MOD', debriefHead: 'DIRECTOR · DEBRIEF',
+  rankLimit: 'Rang ukendt — dagens opslagsgrænse er nået', rankUnavail: 'Rang ikke tilgængelig', rankLooking: 'Slår rang op…',
+  rankLimitS: 'rang: opslagsgrænse', rankUnavailS: 'rang: ikke tilgængelig', rankLookingS: 'rang: slår op…',
+  rankChipHint: 'Rang ukendt — forbind en læserkonto (eller tilføj en nøgle) under Opsætning',
   sapiFixed: 'EN SPILOPDATERING HAVDE SLUKKET STATS-FEEDET — RETTET. GENSTART ROCKET LEAGUE.',
-  sapiManual: 'STATS-FEEDET ER SLUKKET (PacketSendRate=0) OG KUNNE IKKE RETTES AUTOMATISK — SÆT DEN TIL 120 I DefaultStatsAPI.ini OG GENSTART SPILLET.',
+  sapiManual: 'STATS-FEEDET ER SLUKKET (PacketSendRate=0) OG KUNNE IKKE RETTES AUTOMATISK — SÆT DEN TIL 120 I TAStatsAPI.ini (ELLER DefaultStatsAPI.ini) OG GENSTART SPILLET.',
   updNew: 'NY VERSION KLAR', updOpen: 'klik: åbn download-siden',
   thBtnTitle: 'Skift udseende',
   ovBtnTitle: 'Læg kortene oven på spillet (de viser sig, når Rocket League kører)',
@@ -3554,7 +3749,7 @@ const T = LANG === 'en' ? {
   /* Testrunden (25/8, gate 6) — se noten i den engelske gren. */
   trTitle: 'VÆR MED I TESTRUNDEN?',
   trBody: 'Trackeren er i en lille testrunde. Siger du ja, uploader den dine kamprapporter i baggrunden — kamp-digests, coaching-rapporter og coach-profilen fra appens egen mappe, plus daglige åbnings-tællere — til udvikleren (collect.gitato.net), så coachingen kan kalibreres på flere spillere end én.',
-  trBody2: 'Alt hvad den sender, er læsbar JSON/HTML i denne mappe (matches\\, reports\\) — du kan selv se præcis hvad der forlader din PC. Den sender aldrig nøgler eller noget uden for mappen. Siger du nej tak, uploades der ALDRIG noget: trackeren virker helt som før, kun lokalt.',
+  trBody2: 'Alt hvad den sender, er læsbar JSON/HTML i denne mappe (matches\\, reports\\), så du kan se præcis hvad der uploades. Den sender aldrig nøgler eller noget uden for mappen. Siger du nej tak, uploades ingen af filerne, og trackeren virker som før. Rank-opslag for spillerne i din lobby går stadig til collect.gitato.net (README.txt viser hvordan det slås fra).',
   trName: 'Navn/alias (valgfrit)', trYes: 'Deltag i testrunden', trNo: 'Nej tak — alt bliver lokalt',
   trErr: 'Valget kunne ikke gemmes — prøv igen.',
   fbChip: 'FEEDBACK', fbTitle: 'FEEDBACK TIL UDVIKLEREN',
@@ -3581,12 +3776,12 @@ const T = LANG === 'en' ? {
   ovFocusLbl: 'Vis dagens fokus',
   ovFocusHint: 'Striben med målet og hvor du står lige nu. Slået fra beholder overlayet scoren, lobbyen og dine berøringer.',
   thTitle: 'Udseende',
-  thBlurb: 'Fire skind. De ændrer layoutet, ikke kun farven — samme tal, anden vægt.',
+  thBlurb: 'Fire skind. Kun farve og materiale — layoutet bliver, hvor det er.',
   thNames: { broadcast:'Esport-broadcast', cockpit:'Bil-cockpit', arcade:'Arkade-plakat', radar:'Teknisk radar' },
-  thHints: { broadcast:'Rolig og tv-agtig. Scoretavlen ejer toppen.',
-             cockpit:'Buer i stedet for firkanter. Grafit, redline, instrumenter.',
-             arcade:'Højest på larm. Skæv bjælke, kæmpe cifre, hård kontrast.',
-             radar:'Vender rækkefølgen om — baneradaren bliver helten.' },
+  thHints: { broadcast:'Det oprindelige udseende: stålblå plader, cyan accent, skårne hjørner.',
+             cockpit:'Grafit og børstet metal, runde plader, varm accent, redline på målerne.',
+             arcade:'Flad og larmende: lilla plader, pink kant, konturerede scoretal.',
+             radar:'Måleudstyr: fosforgrøn, hårfine kasser, scanlinjer. Holdfarverne bliver.' },
   pitchLive: 'Baneradaren tegnes når kampen slutter — den er ikke live-data.',
   pitchDots: '{d} med præcis position',
   /* vinduet (8/9): session · uge · alt; taellelinjen siger hvad der ligger i maalfeltet, uden for banen og over loftet */
@@ -3669,7 +3864,7 @@ function teardown(){
     conn.ws = null;
   }
   if (conn.es){
-    conn.es.onmessage = conn.es.onerror = null;
+    conn.es.onopen = conn.es.onmessage = conn.es.onerror = null;
     try{ conn.es.close(); }catch{}
     conn.es = null;
   }
@@ -3688,6 +3883,22 @@ function connectGame(){
  * (Tavshed er designet: et varsel der står der hver aften spillet er lukket,
  * ville kun lære øjnene at springe det over.) */
 let sapiSt = null, sapiBridgeUp = false;
+/* Forbindelses-pladen (22/9, audit BL-10). esDownAt = hvornaar SSE-strømmen
+ * fejlede (null = oppe); gameUp = den seneste _bridge-tilstand. Stille i den
+ * normale tilstand (spillet lukket, boardet i ro): kun "nede i over 5 s" er
+ * højt, og "spil ikke forbundet" vises kun naar der har vaeret en kamp. */
+let esDownAt = null, gameUp = null;
+function paintLink(){
+  const el = $('linkbanner'); if (!el || !BOARD) return;
+  const down = esDownAt !== null && Date.now() - esDownAt > 5000;
+  const nogame = !down && gameUp === false && !!(live.game || live.lastGame);
+  el.textContent = down ? T.linkDown : nogame ? T.linkNoGame : '';
+  el.classList.toggle('on', down || nogame);
+  el.classList.toggle('down', down);
+  el.classList.toggle('nogame', nogame);
+}
+setInterval(paintLink, 2000);
+
 function updateSapiBanner(){
   const el = $('sapibanner'); if (!el) return;
   let txt = null;
@@ -3728,6 +3939,13 @@ function connectSSE(){
   setStatus('connecting', 'Connecting to game bridge…');
   const es = new EventSource('/api/stream?host=' + encodeURIComponent(settings.host) + '&port=' + settings.port);
   conn.es = es;
+  // FE-01 (review 22/9): a reconnect with no match running brings only
+  // underscore events, so clearing the plate in onmessage's game branch never
+  // happened — the board said "not recording" after the stream was back
+  es.onopen = () => {
+    if (esDownAt !== null){ esDownAt = null; paintLink(); }
+    live.lastUpdateAt = Date.now();          // the watchdog restarts its clock (FE-10)
+  };
   es.onmessage = e => {
     if (conn.demo) return;                       // demo owns the UI; ignore bridge traffic
     let m; try{ m = JSON.parse(e.data); }catch{ return; }
@@ -3737,6 +3955,12 @@ function connectSSE(){
       if (st === 'connected') setStatus('live', 'Game connected — waiting for match data');
       else if (st === 'waiting') setStatus('offline', 'Game not found — start Rocket League (Stats API enabled)');
       sapiBridgeUp = (st === 'connected'); updateSapiBanner();
+      gameUp = st === 'connected';
+      // Spillet er vaek (22/9, audit BL-11): uden dette stod boardet "live" med
+      // frosset ur til naeste MatchCreated — maaske naeste dag — og fokus- og
+      // ugekortet var foldet sammen til overskrifter.
+      if (st === 'waiting' && live.game) onMatchDestroyed();
+      paintLink();
       return;
     }
     if (m.Event === '_statsapi'){                // ini-vagten (14/8)
@@ -3749,6 +3973,7 @@ function connectSSE(){
     }
     if (m.Event === '_director'){                // server-side Director debrief (not game data)
       onDebrief(m.Data);
+      if (HTTP && !unitKey) syncUnitOnBoot();   // the engine may have read the unit off this match (FE-09)
       return;
     }
     if (m.Event === '_session'){                 // after-session report summary
@@ -3791,10 +4016,12 @@ function connectSSE(){
     // it as game data would flip the status pill to LIVE with the game closed
     if (m.Event && m.Event.charAt(0) === '_') return;
     if (!conn.gotData){ conn.gotData = true; setStatus('live', 'LIVE'); }
+    if (esDownAt !== null){ esDownAt = null; paintLink(); }
     handleMessage(m);
   };
   es.onerror = () => {
     if (conn.demo) return;
+    if (esDownAt === null) esDownAt = Date.now();
     if (es.readyState === EventSource.CLOSED){   // fatal (e.g. non-SSE response) — browser won't retry
       setStatus('offline', 'Bridge unavailable — retrying');
       scheduleRetry();
@@ -3861,15 +4088,22 @@ function myScoreStr(m){
  * whose "better" is null gets no colour on purpose: no baseline, columns
  * that render identically, or a metric whose baseline sits too near zero
  * to rank a single match against. */
-function tapeHTML(d){
+function tapeHTML(d, compact){
   if (!d || !Array.isArray(d.tape) || !d.tape.length) return "";
   // a guest on the seeded standard (seed.js) is judged against STANDARD, not a normal of his own
   var r = '<tr class="tp-hd"><td>' + T.measure + '</td><td class="tp-n">' + T.tonight + '</td><td class="tp-b">' + (d.seeded ? T.standard : T.normal) + '</td></tr>';
   for (const t of d.tape){
+    // a row the engine meant for the main page only (product-07): the board's
+    // and the overlay's panels have no room left for another line
+    if (compact && t.surface === 'main') continue;
     const cls = t.better === true ? " up" : t.better === false ? " down" : "";
     const imm = t.baselineN && t.baselineN < 10 ? ' <span class="imm">n=' + t.baselineN + '</span>' : "";
+    // ▲/▼ next to the colour (22/9, audit BL-06): colour was the tape's only
+    // better/worse channel, against DS v2 rule 3 — the weekly card already had arrows
+    const glyph = t.better === true ? '<span class="tp-g" aria-hidden="true">▲</span>'
+                : t.better === false ? '<span class="tp-g" aria-hidden="true">▼</span>' : '';
     r += '<tr><td class="tp-l">' + esc(t.label) + '</td>'
-       + '<td class="tp-n' + cls + '">' + esc(t.now) + '</td>'
+       + '<td class="tp-n' + cls + '">' + glyph + esc(t.now) + '</td>'
        + '<td class="tp-b">' + (t.normal === null ? "&ndash;" : esc(t.normal)) + imm + '</td></tr>';
   }
   return r;
@@ -4007,20 +4241,38 @@ function onOwnRank(r){
 function paintDebrief(){
   const d = live.debrief;
   if (!d) return;
+  if (sessionIsNewer()) return;          // rapporten staar paa pladsen og er nyere (BL-03/BL-12)
   const pending = askPending(d);
   $('dcAsk').innerHTML = pending ? askHTML(d) : '';
   /* Spørgsmålet bor i sit eget kort ØVERST (11/8); mens det er åbent skjules
    * debrief-kortet helt — tallene må ikke kunne aflæses før svaret er givet
    * (M4b §5b: svaret skal være en læsning af kampen, ikke af tallene). */
-  $('askcard').style.display = pending ? '' : 'none';
+  // the question is only ever up between matches — a replayed card on a page
+  // opened mid-match must not put it back up (FE-10)
+  $('askcard').style.display = pending && !(live.game && !live.ended) ? '' : 'none';
   $('dcBody').style.display = pending ? 'none' : '';
   $('debriefcard').style.display = pending ? 'none' : '';
   $('bdDebrief').innerHTML = debriefCard();
   $('ovDebrief').innerHTML = debriefCard();
 }
 
+/* Er sessionsrapporten nyere end debriefen? Saa ejer den kortpladsen (22/9,
+ * audit BL-12): et SSE-replay kan levere en AELDRE rapport efter en nyere
+ * debrief — eller omvendt — og den sidst ankomne vandt blindt. */
+function sessionIsNewer(){
+  const s = live.session, d = live.debrief;
+  if (!s || !d || !s.at || !d.at) return false;
+  return Date.parse(s.at) >= Date.parse(d.at);
+}
 function onDebrief(d){
   if (!d || !d.ros) return;
+  if (firstRun && firstRun.known){ firstRun.never = false; firstRun.noPid = d.setup === true; paintFirstRun(); }
+  // Under en kamp er en debrief om en ANDEN kamp et replay (genforbindelse,
+  // genindlaesning): den venter til kampen er slut, saa den ikke saetter
+  // spoergsmaalet frem midt i spillet (22/9, audit BL-12).
+  const cur = live.game && live.game.MatchGuid;
+  if (cur && !live.ended && d.match && d.match.guid && d.match.guid !== cur){ live.pendingDebrief = d; return; }
+  live.pendingDebrief = null;
   live.debrief = d;
   live.ownRankLine = null;               // the MMR line belongs to ONE match; the next lookup sets it again
   const res = d.match.result === 'W' ? T.win + ' ' : d.match.result === 'L' ? T.loss + ' ' : '';
@@ -4034,7 +4286,7 @@ function onDebrief(d){
   $('dcTape').innerHTML = tapeHTML(d);
   $('dcTape').style.display = (d.tape && d.tape.length) ? '' : 'none';
   $('dcRos').innerHTML  = gi('check')       + esc(d.ros.text);
-  $('dcProb').innerHTML = gi('warning')     + esc(d.problem.text);
+  $('dcProb').innerHTML = gi(d.problem.ruleId ? 'warning' : 'dot') + esc(d.problem.text);
   // advice er null når motoren undertrykte en gentagelse (tavshed som
   // standard, 30/7-2026) — så tømmes OG skjules linjen, ellers ville et
   // ældre korts råd blive stående under det nye korts tal
@@ -4059,6 +4311,48 @@ function onDebrief(d){
  *
  * Only paints when no debrief has been shown yet, so a live push always wins.
  */
+/* First run (22/9, audit UI-09). Two server signals, never browser storage
+ * (store.matches lives in one browser profile only):
+ *   never — /api/debrief answers {debrief:null}: the server never wrote a card
+ *   noPid — the latest debrief has setup:true, or /api/tracked has no pid
+ * The owner has debriefs and a pid, so none of this ever shows for him. A
+ * server that does not answer shows nothing: no guess. */
+// var, not const: renderLive may paint before this line has run (no TDZ)
+var firstRun = { known: false, never: false, noPid: false };
+function checkFirstRun(){
+  if (!HTTP || BOARD || OVERLAY) return;
+  Promise.all([
+    fetch('/api/debrief').then(r => r.ok ? r.json() : null).catch(() => null),
+    fetch('/api/tracked').then(r => r.ok ? r.json() : null).catch(() => null),
+  ]).then(([d, t]) => {
+    if (!d || !t) return;
+    firstRun.never = d.debrief === null;
+    firstRun.noPid = !!(d.debrief && d.debrief.setup === true) || !t.pid;
+    firstRun.known = true;
+    paintFirstRun();
+  });
+}
+function paintFirstRun(){
+  const box = $('firstRun');
+  if (!box || !firstRun) return;
+  const hasRows = !!(live.game || (live.lastGame && live.lastGame.Game));
+  const mode = !firstRun.known ? '' : !hasRows && (firstRun.never || firstRun.noPid) ? 'card'
+    : hasRows && firstRun.noPid ? 'pick' : '';
+  if (box.dataset.mode === mode) return;           // renderLive calls this every frame
+  box.dataset.mode = mode;
+  box.hidden = !mode;
+  if (mode === 'card'){
+    // steps already behind him are struck through, not hidden: he sees where he is
+    const done = firstRun.never ? 0 : 2;
+    box.innerHTML = '<div class="fr-card" role="status"><h3>' + esc(firstRun.never ? T.frTitle : T.frTitle2) + '</h3><ol>'
+      + T.frSteps.map((t, i) => '<li' + (i < done ? ' class="done"' : '') + '>' + esc(t) + '</li>').join('')
+      + '</ol><div class="fr-foot"><button type="button" id="frSetup">' + esc(T.frSetup) + '</button><span>' + esc(T.frNote) + '</span></div></div>';
+    $('frSetup').onclick = () => openPanel('setup');
+  } else if (mode === 'pick'){
+    box.innerHTML = '<span class="fr-pill">' + esc(T.frPick) + '</span>';
+  } else box.innerHTML = '';
+}
+
 function loadLatestDebrief(){
   if (!HTTP) return;
   fetch('/api/debrief')
@@ -4072,9 +4366,11 @@ function loadLatestDebrief(){
   fetch('/api/weekly')
     .then(r => r.ok ? r.json() : null)
     .then(j => {
-      if (!j || live.weekly) return;
+      if (!j) return;
       const w = j.current && j.current.totals && j.current.totals.matches ? j.current : j.latest;
-      if (w) onWeekly(w);
+      // En uge der allerede kom over SSE, erstattes kun af en nyere (14/9): serveren
+      // sender den gemte uge ved forbindelse, og hentningen her er den friske.
+      if (w && (!live.weekly || Date.parse(w.at) > (Date.parse(live.weekly.at) || 0))) onWeekly(w);
     })
     .catch(() => {});
 }
@@ -4085,6 +4381,12 @@ function onSessionReport(s){
   if (!s || !Array.isArray(s.lines)) return;
   live.session = s;
   const card = sessionCard();
+  // en AELDRE rapport (replay) maa ikke male hen over en nyere debrief (BL-12)
+  if (live.debrief && live.debrief.at && s.at && Date.parse(live.debrief.at) > Date.parse(s.at)){
+    $('sessioncard').innerHTML = card; $('sessioncard').style.display = '';
+    paintFocus();
+    return;
+  }
   $('bdDebrief').innerHTML = card;
   $('ovDebrief').innerHTML = card;
   $('debriefcard').style.display = 'none';
@@ -4095,6 +4397,14 @@ function onSessionReport(s){
   paintFocus();   // pack-linjen på fokus-fladerne følger rapportens packs[0]
   panelNotify('coach', 'session', 'focus');   // rapporten lukker sessionen og sætter nye missioner
 }
+/* Report paths as links (22/9, audit UI-06). Only same-origin paths the
+ * engine hands out (/reports/…, /guests/<id>/reports/…); anything else stays
+ * plain text. Same origin, so the report's theme boot reads this app's choice. */
+function repLink(u){
+  const p = String(u || '');
+  if (!/^\/(guests\/[\w-]+\/)?reports\/[\w.-]+\.html$/.test(p)) return esc(p);
+  return '<a class="replink" href="' + esc(p) + '" target="_blank" rel="noopener">' + esc(p) + '</a>';
+}
 function sessionCard(){
   const s = live.session;
   if (!s) return '';
@@ -4102,7 +4412,7 @@ function sessionCard(){
     + '<div class="bdd-head">' + gi('text') + T.sessionRep
     +   '<span class="bdd-score num">' + esc((s.summary && s.summary.wl) || '') + '</span></div>'
     + s.lines.map((l, i) => '<div class="bdd-line ' + ['ros', 'prob', 'next'][i % 3] + '">' + esc(l) + '</div>').join('')
-    + (s.url ? '<div class="bdd-src">' + T.fullRep + esc(s.url) + '</div>' : '')
+    + (s.url ? '<div class="bdd-src">' + T.fullRep + repLink(s.url) + '</div>' : '')
     + '</div>';
 }
 /* ---- focus of the day (RL Director M2) ----
@@ -4172,10 +4482,17 @@ function focusCard(){
 function packPrefix(p){
   return p && p.radar ? '<span class="pfx">' + T.radarPrefix + ':</span>' : '';
 }
-function packLine(){
+/* Dagens bane: motoren haenger den paa fokus (22/9, audit BL-01) — fokus
+ * genudsendes ved hver forbindelse og staar hele aftenen, mens live.session
+ * nulstilles ved hver MatchCreated og aldrig bar packs. */
+function todayPack(){
+  if (live.focus && live.focus.pack && live.focus.pack.code) return live.focus.pack;
   const packs = live.session && live.session.packs;
-  if (!packs || !packs.length) return '';
-  const p = packs[0];
+  return packs && packs.length ? packs[0] : null;
+}
+function packLine(){
+  const p = todayPack();
+  if (!p) return '';
   return '<div class="bdf-pack" data-code="' + esc(p.code) + '" title="' + T.copyHint + '">'
     + gi('flask') + T.train + ': ' + packPrefix(p) + '<b>' + esc(p.name) + '</b>'
     + '<span class="code">' + esc(p.code) + '</span></div>';
@@ -4192,8 +4509,7 @@ function focusBanner(){
     ? '<span class="fb-live">' + (fl.onTarget ? '✓ ' : '') + esc(fl.valueText)
       + ' · ' + (fl.onTarget ? T.onTarget : T.underTarget) + '</span>'
     : '';
-  const packs = live.session && live.session.packs;
-  const p = packs && packs.length ? packs[0] : null;
+  const p = todayPack();
   const pack = p
     ? '<span class="fb-pack" data-code="' + esc(p.code) + '" title="' + T.copyHint + '">'
       + gi('flask') + T.train + ': ' + packPrefix(p) + '<b>' + esc(p.name) + '</b>'
@@ -4274,6 +4590,30 @@ function onWeekly(w){
   paintWeekly();
   panelNotify('weekly');
 }
+/* Tilfaeldigheds-linjen (22/9, audit product-01): to taellinger side om side,
+ * ingen dom — et svagt punkt driver selv tilbage mod normalen. */
+function chanceLine(w){
+  const c = w.chance;
+  if (!c || (!c.focus.n && !c.other.n)) return '';
+  return '<div class="bdw-air"><span class="l">' + (LANG === 'en' ? 'BACK AT NORMAL' : 'TILBAGE VED NORMAL') + '</span> '
+    + '<b class="num">' + c.focus.back + '/' + c.focus.n + '</b> ' + (LANG === 'en' ? 'focused' : 'med fokus')
+    + ' · <b class="num">' + c.other.back + '/' + c.other.n + '</b> ' + (LANG === 'en' ? 'without focus' : 'uden fokus') + '</div>';
+}
+/* Luftspil (22/9, audit product-03): hans erklaerede laeringsmaal — ugen mod
+ * hans foerste uger, som tal og uden dom (ingen pil, ingen farve). Kun den
+ * playlist med flest kampe i ugen, saa linjen bliver een linje. */
+function aerialLine(w){
+  const a = Array.isArray(w.aerial) ? w.aerial : null;
+  if (!a || !a.length) return '';
+  const best = a.slice().sort((x, y) => (y.metrics[0] ? y.metrics[0].nWeek : 0) - (x.metrics[0] ? x.metrics[0].nWeek : 0))[0];
+  const parts = best.metrics.map(m => {
+    const short = m.id === 'airborne_share' ? (LANG === 'en' ? 'in the air' : 'i luften')
+                                            : (LANG === 'en' ? 'air touches /5 min' : 'luft-berøringer /5 min');
+    return '<b class="num">' + esc(m.weekText) + '</b> ' + short + ' <span class="n">(' + (LANG === 'en' ? 'first weeks ' : 'første uger ') + esc(m.refText) + ')</span>';
+  });
+  return '<div class="bdw-air">' + gi('arrow-up-right') + '<span class="l">' + (LANG === 'en' ? 'AERIAL GOAL' : 'LUFTSPIL') + ' · ' + esc(best.playlist) + '</span> '
+    + parts.join(' · ') + '</div>';
+}
 function weeklyCard(){
   const w = live.weekly;
   if (!w || !w.totals || !w.totals.matches) return '';
@@ -4313,10 +4653,12 @@ function weeklyCard(){
     + (rows ? '<div class="bdw-rows">' + rows + '</div>'
             : '<div class="bdf-why">' + (LANG === 'en' ? 'Metric trends wait for your normal to mature.' : 'Metrik-trends venter på at din normal er moden.') + '</div>')
     + (chips ? '<div class="bdw-proof">' + chips + '</div>' : '')
+    + chanceLine(w)
+    + aerialLine(w)
     // The running week has no report of its own; point at the last finished one
     // so the weekly is never a file he has to know the name of.
-    + (w.url ? '<div class="bdd-src">' + T.weeklyRep + esc(w.url) + '</div>'
-       : w.lastWeekUrl ? '<div class="bdd-src">' + T.weekN + esc(String(w.lastWeekNo)) + T.repSuf + esc(w.lastWeekUrl) + '</div>'
+    + (w.url ? '<div class="bdd-src">' + T.weeklyRep + repLink(w.url) + '</div>'
+       : w.lastWeekUrl ? '<div class="bdd-src">' + T.weekN + esc(String(w.lastWeekNo)) + T.repSuf + repLink(w.lastWeekUrl) + '</div>'
        : '')
     + '</div>';
 }
@@ -4349,7 +4691,12 @@ function guestTag(d){ return d && d.coachee && d.coachee.guest ? ' · ' + T.gues
  * it names the match, because the tape is missing its boost and movement rows
  * on purpose — the page never decides that, it only prints the engine's word. */
 function mutTag(m){
-  return m && Array.isArray(m.mutators) && m.mutators.indexOf('unlimited_boost') >= 0 ? ' · ' + T.mutatorTag : '';
+  if (!m) return '';
+  // the engine's words when the card carries them (22/9) — mutators and, since
+  // engine-03, an uneven roster; older cards knew only unlimited boost
+  if (m.mutatorLabel) return ' · ' + m.mutatorLabel;
+  if (!Array.isArray(m.mutators) || !m.mutators.length) return '';
+  return m.mutators.indexOf('unlimited_boost') >= 0 ? ' · ' + T.mutatorTag : '';
 }
 function kindTag(m){
   const k = m && m.matchKind;
@@ -4476,11 +4823,11 @@ function pvWeeklyHTML(){
       + '<td>' + (e.distanceText ? esc(e.distanceText) : '–') + '</td>'
       + '<td>' + (e.topSpeedText ? esc(e.topSpeedText) + (e.topSpeedUnit ? ' <span class="imm">' + esc(e.topSpeedUnit) + '</span>' : '') : '–') + '</td>'
       + '<td>' + (e.hardestHitText ? esc(e.hardestHitText) : '–') + '</td>'
-      + '<td><span title="' + esc(T.pvPads) + '">–</span></td>'
       + '<td>' + rank(w) + '</td></tr>';
   };
   let h = '<div style="overflow-x:auto"><table>'
-    + '<tr>' + T.pvCols.map(c => '<th>' + c + '</th>').join('') + '</tr>'
+    // BOOSTPADS (index 7) is left out until the boost-jump probe measures it (audit UI-17)
+    + '<tr>' + T.pvCols.filter((c, i) => i !== 7).map(c => '<th>' + c + '</th>').join('') + '</tr>'
     + (lt ? row(lt, T.pvLastWeek) : '')
     + (cu ? row(cu, T.pvThisWeek) : '')
     + '</table></div>';
@@ -4513,7 +4860,7 @@ function pvWeeklyHTML(){
     return '<span class="bdw-chip ' + cls + '">' + esc(p.label) + ': ' + esc(p.verdictShown || p.verdict) + '</span>';
   }).join('') : '';
   if (chips) h += '<div class="bdw-proof">' + chips + '</div>';
-  if (lt && lt.url) h += '<div class="bdd-src" style="margin-top:10px">' + T.weeklyRep + esc(lt.url) + '</div>';
+  if (lt && lt.url) h += '<div class="bdd-src" style="margin-top:10px">' + T.weeklyRep + repLink(lt.url) + '</div>';
   return h;
 }
 
@@ -4784,8 +5131,10 @@ function openPanel(v){
   $('dockTitle').textContent = { coach: T.pvCoach, session: T.pvSession, focus: T.pvFocus,
     weekly: T.pvWeekly, pitch: T.pvPitch, setup: T.pvSetup }[v];
   if (DOCK_CARDS[v]) dockAdopt(v);
-  for (const b of document.querySelectorAll('#viewbtns button'))
+  for (const b of document.querySelectorAll('#viewbtns button')){
     b.classList.toggle('open', b.dataset.pv === v);
+    b.setAttribute('aria-expanded', String(b.dataset.pv === v));
+  }
   panelReposition();
   renderPanel(true);
 }
@@ -4793,7 +5142,7 @@ function closePanel(){
   dockRelease();
   panel.view = null;
   $('dock').hidden = true;
-  for (const b of document.querySelectorAll('#viewbtns button')) b.classList.remove('open');
+  for (const b of document.querySelectorAll('#viewbtns button')){ b.classList.remove('open'); b.setAttribute('aria-expanded', 'false'); }
 }
 /* SSE-hændelser bag et åbent panel -> genhent og genmal netop dét panel. */
 function panelNotify(){
@@ -4843,7 +5192,36 @@ window.addEventListener('scroll', panelReposition, { passive: true });
 
 let dirty = false;
 function markDirty(){ dirty = true; }
-setInterval(() => { if (dirty){ dirty = false; renderLive(); } }, 150);
+/* Board og overlay tegner roligere mens en kamp kører (14/9). Overlayet ligger
+ * oven på spillet, og boardet deler grafikkort med det: 6-7 fulde genopbygninger
+ * i sekundet af glidende tal (boost, fart, slagkraft) gav intet man kan læse i
+ * farten, kun arbejde for DWM og GPU'en. Det spilleren LÆSER — uret, stillingen,
+ * dine berøringer og et taktik-kald — tegnes stadig ved næste tik, så uret ikke
+ * halter og et "PRES NU"-kald ikke mister en femtedel af sit vindue (review 14/9).
+ * Hovedsiden beholder 150 ms, og mellem kampene tegner alle tre med det samme.
+ * performance.now(): en systemur-justering midt i en kamp må ikke fryse tegningen. */
+const LIVE_RENDER_MS = 150, LIVE_RENDER_CALM_MS = 500;
+let lastLiveRender = -Infinity, lastLiveSig = '';
+function liveSig(){
+  const g = live.game;
+  if (!g || !g.Game) return '';
+  const scores = (g.Game.Teams || []).map(t => t.Score).join(':');
+  const me = (g.Players || []).find(p => playerKey(p) === store.trackedId);
+  const call = tact.call && Date.now() < tact.until ? tact.kind + '|' + tact.call : '';
+  return live.clock + '|' + live.overtime + '|' + scores + '|' + (me ? me.Touches : '') + '|' + call;
+}
+setInterval(() => {
+  if (!dirty) return;
+  const now = performance.now();
+  if ((BOARD || OVERLAY) && live.game){
+    const sig = liveSig();
+    if (sig === lastLiveSig && now - lastLiveRender < LIVE_RENDER_CALM_MS) return;
+    lastLiveSig = sig;
+  }
+  dirty = false;
+  lastLiveRender = now;
+  renderLive();
+}, LIVE_RENDER_MS);
 
 /* Kickoff-uret gemmes, saa spilletiden kan regnes uden at kende kamplaengden:
  * det HOEJESTE ur kampen har vist ER starten (uret taeller ned). I overtid
@@ -4861,6 +5239,7 @@ function resetMatch(){
   live.matchActive = true; live.ended = false; live.winnerTeamNum = null;
   live.sawKickoff = true;                // vi er med fra start: spilletiden kan regnes
   live.skill = {};                       // per-player live read (hit power etc.)
+  live.fastBall = false;
   live.debrief = null;                   // the coach falls silent when the next match starts
   live.session = null;
   live.focusLive = null;                 // new match, new measurement — the focus itself stands
@@ -4886,6 +5265,7 @@ function handleMessage(msg){
   switch(msg.Event){
     case 'UpdateState':
       live.game = d;
+      live.lastUpdateAt = Date.now();
       if (!live.matchActive){ live.matchActive = true; live.ended = false; }
       if (d.Game){
         if (typeof d.Game.TimeSeconds === 'number') noteClock(d.Game.TimeSeconds);
@@ -4914,10 +5294,12 @@ function handleMessage(msg){
       if (typeof spd === 'number' && spd > 0 && Array.isArray(d.Players)){
         for (const pl of d.Players){
           if (!pl || !pl.Name) continue;
-          const s = live.skill[pl.Name] || (live.skill[pl.Name] = { hits:0, sum:0, max:0, t0:Date.now() });
+          const s = live.skill[pl.Name] || (live.skill[pl.Name] = { hits:0, sum:0, max:0, t0:Date.now(), c0:playedSeconds() });
           s.hits++; s.sum += spd;
           if (spd > s.max) s.max = spd;
         }
+        // over boldens loft (x 1,03 som motorens ball_max_speed) = hurtig-bold-mutator
+        if (unitKey && spd > ballScale.max * 1.03) live.fastBall = true;
         markDirty();
       }
       tactOnHit(d);
@@ -4934,8 +5316,8 @@ function handleMessage(msg){
     case 'GoalReplayStart': live.inReplay = true; markDirty(); break;
     case 'GoalReplayEnd':
     case 'GoalReplayWillEnd': live.inReplay = false; markDirty(); break;
-    case 'MatchPaused': addFeed('sys', gi('pause'), 'Match paused'); break;
-    case 'MatchUnpaused': addFeed('sys', gi('play'), 'Match resumed'); break;
+    case 'MatchPaused': live.paused = true; addFeed('sys', gi('pause'), 'Match paused'); break;
+    case 'MatchUnpaused': live.paused = false; addFeed('sys', gi('play'), 'Match resumed'); break;
     case 'MatchEnded': onMatchEnded(d); break;
     case 'PodiumStart': addFeed('sys', gi('star'), 'Podium'); break;
     case 'MatchDestroyed': onMatchDestroyed(); break;
@@ -4978,24 +5360,46 @@ function onStatfeed(d){
   addFeed('t' + p.TeamNum, gi(icon), txt);
 }
 
+/* v2.76 (22/9): a match that ends in no contest reports WinnerTeamNum -1.
+ * Only 0 and 1 name a winner; anything else is "no contest" — never
+ * "Orange wins" and never a loss in the history (the same rule as the
+ * engine's metrics.resultOf). */
 function onMatchEnded(d){
   live.ended = true;
   live.winnerTeamNum = d.WinnerTeamNum;
+  const w = d.WinnerTeamNum, decided = w === 0 || w === 1;
   const g = live.game || {};
   const teams = (g.Game && g.Game.Teams) || [];
-  const wName = teams[d.WinnerTeamNum] ? (teams[d.WinnerTeamNum].Name || (d.WinnerTeamNum === 0 ? 'Blue' : 'Orange'))
-                                       : (d.WinnerTeamNum === 0 ? 'Blue' : 'Orange');
-  addFeed('t' + d.WinnerTeamNum, gi('stop'), '<b>Match ended</b> — ' + esc(wName) + ' wins');
+  const score = teams.length >= 2 ? num(teams[0].Score) + ' – ' + num(teams[1].Score) : '';
   const wb = $('winbanner');
-  wb.innerHTML = gi('stop') + esc(wName) + ' wins ' +
-    (teams.length >= 2 ? num(teams[0].Score) + ' – ' + num(teams[1].Score) : '');
+  if (decided){
+    const wName = (teams[w] && teams[w].Name) || (w === 0 ? 'Blue' : 'Orange');
+    addFeed('t' + w, gi('stop'), '<b>Match ended</b> — ' + esc(wName) + ' wins');
+    wb.innerHTML = gi('stop') + esc(wName) + ' wins ' + score;
+    wb.style.color = w === 0 ? 'var(--blue)' : 'var(--orange)';
+  } else {
+    addFeed('sys', gi('stop'), '<b>Match ended</b> — no contest');
+    wb.innerHTML = gi('stop') + 'No contest ' + score;
+    wb.style.color = 'var(--muted)';
+  }
   wb.className = 'winbanner show';
-  wb.style.color = d.WinnerTeamNum === 0 ? 'var(--blue)' : 'var(--orange)';
-  recordMatch(d.WinnerTeamNum);
+  recordMatch(w);
   markDirty();
 }
 
+/* Vagthund (22/9, audit BL-11): ingen UpdateState i 20 s uden for replay og
+ * pause = kampen er vaek fra skaermen (spillet lukket fra podiet, en tabt
+ * MatchDestroyed over en genforbindelse). Kun visning — optagelsen er
+ * serverens og roeres ikke. */
+setInterval(() => {
+  if (!live.game || (typeof conn !== 'undefined' && conn.demo)) return;
+  if (live.inReplay || live.paused) return;
+  if (esDownAt !== null) return;             // our stream is down, not the game (FE-10)
+  if (live.lastUpdateAt && Date.now() - live.lastUpdateAt > 20000) onMatchDestroyed();
+}, 5000);
+
 function onMatchDestroyed(){
+  live.paused = false;
   if (live.matchActive && !live.ended) addFeed('sys', gi('external'), 'Left match before it ended (not recorded)');
   if (live.game){                        // board keeps showing the final state between matches
     live.lastGame = live.game;
@@ -5005,6 +5409,9 @@ function onMatchDestroyed(){
     live.lastOvertime = live.overtime;
   }
   live.matchActive = false; live.game = null; live.clock = null;
+  // en debrief der kom under kampen, men var om en TIDLIGERE kamp (SSE-replay
+  // midt i en kamp, 22/9 audit BL-12), males nu hvor kampen er slut
+  if (live.pendingDebrief){ const p = live.pendingDebrief; live.pendingDebrief = null; onDebrief(p); }
   markDirty();
 }
 
@@ -5026,7 +5433,8 @@ function recordMatch(winnerTeamNum){
         saves: p.Saves ?? 0, shots: p.Shots ?? 0, touches: p.Touches ?? 0, demos: p.Demos ?? 0
       };
       trackedTeam = p.TeamNum;
-      result = (p.TeamNum === winnerTeamNum) ? 'W' : 'L';
+      // no contest (-1 since v2.76) is neither: it stays out of W–L and the rank ledger
+      if (winnerTeamNum === 0 || winnerTeamNum === 1) result = (p.TeamNum === winnerTeamNum) ? 'W' : 'L';
     }
   }
   store.matches.unshift({
@@ -5070,6 +5478,7 @@ function setTracked(key, name){
  * (Unknown|0|0) and anything not shaped like a platform id. */
 function pushTrackedToServer(key, name){
   if (!key || key.startsWith('Demo|')) return;
+  if (firstRun && firstRun.noPid){ firstRun.noPid = false; paintFirstRun(); }
   fetch('/api/tracked', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -5085,12 +5494,28 @@ function pushTrackedToServer(key, name){
  * profil på serveren ved det, så den spørges — og svaret gemmes lokalt, så det
  * kun sker én gang pr. profil. Prøver igen hvert halve minut, indtil den ved
  * det (serveren kan selv være i gang med at starte op). */
+/* Board and overlay follow the SERVER's tracked player (22/9, audit BL-13):
+ * they only read it when they had none, so a guest switch on the main page
+ * left the star, tactical calls and the overlay's TOUCHES on the owner until
+ * a reload. The main page keeps its click-to-track and adopts only when empty. */
 function adoptTrackedFromServer(){
-  if (store.trackedId || !HTTP) return;
+  const display = BOARD || OVERLAY;
+  if (!HTTP || (store.trackedId && !display)) return;
   fetch('/api/tracked')
     .then(r => r.ok ? r.json() : null)
     .then(j => {
-      if (!j || !j.pid || store.trackedId) return;
+      if (!j || !j.pid) return;
+      if (store.trackedId && (!display || j.pid === store.trackedId)) return;
+      if (display){
+        // FE-05: the board never records, so its boot-time copy of the store must
+        // not overwrite the matches the main page saved this evening — patch a
+        // fresh read instead
+        store.trackedId = j.pid; store.trackedName = j.name || null;
+        const cur = loadJSON(LS_DATA, null);
+        if (cur && typeof cur === 'object'){ cur.trackedId = j.pid; cur.trackedName = j.name || null; saveJSON(LS_DATA, cur); }
+        markDirty();
+        return;
+      }
       store.trackedId = j.pid;
       store.trackedName = j.name || null;
       saveJSON(LS_DATA, store);
@@ -5172,8 +5597,10 @@ function renderLive(){
     $('scoreboard').classList.add('nomatch');
     document.body.classList.add('nomatch');
     setFlowState(false);
+    paintFirstRun();
     return;
   }
+  paintFirstRun();
   $('scoreboard').classList.remove('nomatch');
   /* Tilstanden foelger den LEVENDE kamp, ikke den viste: staar den sidste
    * kamps tavle stadig, er vi imellem kampene, og daekket skal vise
@@ -5189,7 +5616,10 @@ function renderLive(){
   $('arena').textContent = (prettyArena(g.Game.Arena) || 'In match')
     + (isFinal ? ' · ' + T.finalTag : '');
 
-  for (const i of [0, 1]) renderTeamTable(i, (g.Players || []).filter(p => p.TeamNum === i));
+  // the main page's team tables are hidden on board and overlay — no rebuild
+  // with live boost values on every tick there (22/9, BL-04)
+  if (!((typeof BOARD !== 'undefined' && BOARD) || (typeof OVERLAY !== 'undefined' && OVERLAY)))
+    for (const i of [0, 1]) renderTeamTable(i, (g.Players || []).filter(p => p.TeamNum === i));
   requestRanks();                       // no-op unless the roster changed
   renderBoard();
   renderOverlay();
@@ -5741,8 +6171,22 @@ function rankColorFromLabel(label){
     : w.startsWith('grand') ? 20 : w.startsWith('supersonic') ? 22 : 0;
   return tierColor(idx)[0];
 }
+/* Which ladder to show (22/9, audit BL-09): the game's own playlist id first.
+ * A tournament showed the 3v3 ladder although PsyNet carries 'tournaments',
+ * 4v4 fell through to 2v2, and a half-filled roster flipped the key mid-match.
+ * Casual shows the same-size ranked ladder (the useful reference); private,
+ * local and unlabelled matches use the team size; an extra mode (Hoops, Rumble,
+ * Dropshot, 4v4 …) shows NO ladder rank rather than another playlist's.
+ * Returns null for "no ladder here". */
+const PL_KEY_BY_ID = { 10: 'p1', 11: 'p2', 13: 'p3', 34: 'tournaments', 1: 'p1', 2: 'p2', 3: 'p3' };
+const SIZE_KEY_IDS = new Set([0, 6, 22, 24, 26]);
 function playlistKeyForSize(){
-  const g = live.game;
+  const g = live.game || live.lastGame;
+  const id = g && g.Game && typeof g.Game.PlaylistId === 'number' ? g.Game.PlaylistId : null;
+  if (id !== null){
+    if (PL_KEY_BY_ID[id]) return PL_KEY_BY_ID[id];
+    if (!SIZE_KEY_IDS.has(id)) return null;
+  }
   if (!g || !g.Players) return 'p2';
   const size = Math.max(
     g.Players.filter(p => p.TeamNum === 0).length,
@@ -5758,7 +6202,7 @@ function chipFor(p){
     const P = rank.pl[{ p1:'duel', p2:'doubles', p3:'standard' }[pk]];
     if (P && P.tier > 0) entry = { label: TIERS[P.tier], division: P.div, mmr: null };
   }
-  if (!entry) return '<span class="rankchip" title="Rank unknown — connect a reader account (or add a key) under Setup">?</span>';
+  if (!entry) return '<span class="rankchip" title="' + esc(T.rankChipHint) + '">?</span>';
   const col = rankColorFromLabel(entry.label);
   // the real rank emblem, same art the board shows big (falls back to the SVG shield)
   const t = TIERS.indexOf(entry.label);
@@ -5854,7 +6298,7 @@ const SLOT = /^(focus|bar)$/.test(new URLSearchParams(location.search).get('slot
 /* ---- tactical calls: honest, event-driven prompts from the live feed ----
  * Goal direction is CALIBRATED from observed goals (never assumed): the team
  * that scores attacks the Y-sign where the ball crossed the line. */
-const tact = { call:null, kind:'info', until:0, goalDir:{}, hits:[] };
+const tact = { call:null, kind:'info', until:0, goalDir:{}, hits:[], passive:null };
 function myTeamNum(){
   const g = live.game;
   if (!g || !g.Players) return null;
@@ -5880,31 +6324,54 @@ function tactOnGoal(d){
   }
   const mine = myTeamNum();
   if (mine === null) return;
-  if (t === mine) setCall('attack', gi('bolt') + 'MOMENTUM — KEEP PUSHING AFTER KICKOFF', 7000);
-  else setCall('defend', gi('shield') + 'RESET — WIN FIRST TOUCH, CLEAR THE ZONE', 7000);
+  if (t === mine) setCall('attack', gi('bolt') + T.callMomentum, 7000);
+  else setCall('defend', gi('shield') + T.callReset, 7000);
 }
 function tactOnDemo(d){
   const mine = myTeamNum();
   if (mine === null || !d.MainTarget) return;
-  if (d.MainTarget.TeamNum === mine) setCall('attack', gi('sword') + 'PRESS NOW — MAN ADVANTAGE (~3s)', 4500);
-  else setCall('defend', gi('warning') + 'YOU ARE DOWN A CAR — COVER THE GOAL', 3500);
+  // the demolished player himself is respawning — "cover the goal" is not his
+  // call to act on (22/9, audit BL-07)
+  const victim = d.SecondaryTarget;
+  const g0 = live.game;
+  const meP = g0 && g0.Players && g0.Players.find(p => playerKey(p) === store.trackedId);
+  if (victim && meP && victim.Name === meP.Name && victim.TeamNum === meP.TeamNum) return;   // FE-02: statfeed has no PrimaryId
+  if (d.MainTarget.TeamNum === mine) setCall('attack', gi('sword') + T.callPress, 4500);
+  else setCall('defend', gi('warning') + T.callDown, 3500);
 }
+/* The passive call (22/9, audit BL-07): number first — the share it already
+ * computes — and with hysteresis. One 0.70 threshold made it flicker as the
+ * share wobbled, and every toggle pushed the whole lobby ~80 px up or down.
+ * Enter at >= 70%, stay while >= 60%, and at least 4 s on screen once shown.
+ * "RESET ROTATION" is gone: rotation is not measured. */
+const PASSIVE_IN = .7, PASSIVE_OUT = .6, PASSIVE_MIN_MS = 4000;
 function tactPassive(){
   if (Date.now() < tact.until) return null;      // active call wins
   const mine = myTeamNum();
   const dir = mine !== null ? tact.goalDir[mine] : null;
-  if (!dir) return null;
+  if (!dir){ tact.passive = null; return null; }
   const now = Date.now();
   const recent = tact.hits.filter(h => now - h.t < 25000);
-  if (recent.length < 8) return null;
   const inTheirHalf = recent.filter(h => Math.sign(h.y) === dir).length;
-  if (inTheirHalf / recent.length >= .7)
-    return { kind:'attack', text: gi('bolt') + 'PRESSURE ON — YOU OWN THEIR HALF' };
-  if ((recent.length - inTheirHalf) / recent.length >= .7)
-    return { kind:'defend', text: gi('shield') + 'PINNED — CALM CLEARS, RESET ROTATION' };
-  return null;
+  const theirs = recent.length >= 8 ? inTheirHalf / recent.length : null;
+  const held = tact.passive && now - tact.passive.since < PASSIVE_MIN_MS;
+  let kind = null;
+  if (theirs !== null){
+    const cur = tact.passive && tact.passive.kind;
+    if (theirs >= PASSIVE_IN || (cur === 'attack' && theirs >= PASSIVE_OUT)) kind = 'attack';
+    else if (1 - theirs >= PASSIVE_IN || (cur === 'defend' && 1 - theirs >= PASSIVE_OUT)) kind = 'defend';
+  }
+  if (!kind && held) kind = tact.passive.kind;
+  if (!kind){ tact.passive = null; return null; }
+  if (!tact.passive || tact.passive.kind !== kind) tact.passive = { kind, since: now };
+  const share = theirs === null ? null : Math.round((kind === 'attack' ? theirs : 1 - theirs) * 100);
+  const txt = kind === 'attack' ? T.callPressure : T.callPinned;
+  return { kind, text: gi(kind === 'attack' ? 'bolt' : 'shield') + txt.replace('{p}', share === null ? '–' : share) };
 }
 function tactBanner(){
+  // the whistle ends the calls (22/9): an overtime winner no longer leaves
+  // "KEEP PUSHING AFTER KICKOFF" on the podium
+  if (live.ended){ tact.call = null; tact.until = 0; tact.passive = null; return ''; }
   if (Date.now() < tact.until && tact.call)
     return '<div class="bd-call ' + tact.kind + '">' + tact.call + '</div>';
   const p = tactPassive();
@@ -5917,7 +6384,7 @@ function debriefCard(){
   if (!d) return '';
   const res = d.match.result === 'W' ? '<span style="color:var(--live)">' + T.win + '</span> '
             : d.match.result === 'L' ? '<span style="color:var(--bad)">' + T.loss + '</span> ' : '';
-  const head = '<div class="bdd-head">' + gi('film') + 'DIRECTOR · DEBRIEF'
+  const head = '<div class="bdd-head">' + gi('film') + T.debriefHead
     +   '<span class="bdd-pl">' + esc(d.match.playlist || '') + esc(kindTag(d.match)) + (d.match.private ? ' · ' + esc(T.privateTag) : '') + esc(mutTag(d.match)) + esc(guestTag(d)) + (d.collecting ? ' · baseline ' + d.baselineN + '/10' : '')
     +     (live.ownRankLine ? ' · <span class="num">' + esc(live.ownRankLine) + '</span>' : '') + '</span>'
     +   '<span class="bdd-score num">' + res + esc(myScoreStr(d.match)) + '</span></div>';
@@ -5929,9 +6396,16 @@ function debriefCard(){
   return '<div class="bd-debrief">'
     + head
     + curveHTML(d.curve)
-    + (d.tape && d.tape.length ? '<table class="dc-tape">' + tapeHTML(d) + '</table>' : '')
-    + '<div class="bdd-line ros">' + gi('check') + esc(d.ros.text) + '</div>'
-    + '<div class="bdd-line prob">' + gi('warning') + esc(d.problem.text) + '</div>'
+    + (d.tape && d.tape.length ? '<table class="dc-tape">' + tapeHTML(d, true) + '</table>' : '')
+    // the ONE line (22/9, audit voice-02): a record, a recovery or a rule that is
+    // new — when the card has one it leads, and the routine lines step back; a
+    // quiet problem line (no rule fired) carries no warning sign
+    + oneThingHTML(d)
+    + (d.oneThing && d.oneThing.kind === 'first' ? ''
+       : '<div class="bdd-line ros' + (d.oneThing ? ' quiet' : '') + '">' + gi('check') + esc(d.ros.text) + '</div>')
+    + (d.oneThing && d.oneThing.kind === 'first' ? ''
+       : '<div class="bdd-line prob' + (d.problem.ruleId ? '' : ' calm') + (d.oneThing ? ' quiet' : '') + '">'
+         + gi(d.problem.ruleId ? 'warning' : 'dot') + esc(d.problem.text) + '</div>')
     // advice er null når motoren undertrykte en gentagelse — kortet krymper
     // til to linjer i stedet for at vise en tom pil
     + (d.advice ? '<div class="bdd-line next">' + gi('arrow-right') + esc(d.advice.text) + '</div>' : '')
@@ -5940,6 +6414,18 @@ function debriefCard(){
     + '</div>';
 }
 
+function oneThingHTML(d){
+  const o = d && d.oneThing;
+  if (!o || !o.text) return '';
+  // 'first' carries the card's own problem line — after a voiced rewrite that is
+  // d.problem.text, not the template copy the engine stamped (FE-04)
+  const text = o.kind === 'first' && d.problem && d.problem.text ? d.problem.text : o.text;
+  const icon = o.kind === 'record' ? 'star' : o.kind === 'recovery' ? 'arrow-up-right' : 'warning';
+  const tag = LANG === 'en'
+    ? (o.kind === 'record' ? 'BEST' : o.kind === 'recovery' ? 'BACK' : 'NEW')
+    : (o.kind === 'record' ? 'BEDSTE' : o.kind === 'recovery' ? 'TILBAGE' : 'NYT');
+  return '<div class="bdd-one ' + esc(o.kind) + '"><span class="bdd-one-tag">' + gi(icon) + tag + '</span>' + esc(text) + '</div>';
+}
 function boardRankHTML(p){
   const pk = playlistKeyForSize();
   const pid = playerKey(p);
@@ -5951,8 +6437,8 @@ function boardRankHTML(p){
   }
   if (!d || !d.label){
     const msg = rankQuota && rankQuota.exhausted
-      ? 'Rank unknown — daily lookup limit reached (' + quotaSpent() + ')'
-      : rankAsked(e) ? 'Rank unavailable' : 'Looking up rank…';
+      ? T.rankLimit + ' (' + quotaSpent() + ')'
+      : rankAsked(e) ? T.rankUnavail : T.rankLooking;
     return '<div class="bd-rank pending">' + msg + '</div>';
   }
   const col = rankColorFromLabel(d.label);
@@ -5962,6 +6448,7 @@ function boardRankHTML(p){
 }
 function boardRankMeta(p){
   const pk = playlistKeyForSize();
+  if (!pk) return '<span class="pending">' + T.noLadder + '</span>';
   const pid = playerKey(p);
   const e = rankBook[pid];
   let d = e && e.data && e.data[pk];
@@ -5971,24 +6458,32 @@ function boardRankMeta(p){
   }
   if (!d || !d.label){
     return '<span class="pending">' + (rankQuota && rankQuota.exhausted
-      ? 'rank: lookup limit (' + quotaSpent() + ')'
-      : rankAsked(e) ? 'rank: unavailable' : 'rank: looking up…') + '</span>';
+      ? T.rankLimitS + ' (' + quotaSpent() + ')'
+      : rankAsked(e) ? T.rankUnavailS : T.rankLookingS) + '</span>';
   }
   const col = rankColorFromLabel(d.label);
+  // chipFor's rule (25/8) on the board too: no division for Unranked or SSL —
+  // PsyNet always sends Division+1 >= 1, and the game shows none there
+  const ti = TIERS.indexOf(d.label);
+  const showDiv = d.division && hasDiv(ti);
   return '<span style="color:' + col + '">' + esc(d.label)
-    + (d.division ? ' · Div ' + (DIVS[d.division - 1] || d.division) : '')
+    + (showDiv ? ' · Div ' + (DIVS[d.division - 1] || d.division) : '')
     + (d.mmr ? ' · ' + Math.round(d.mmr) : '') + '</span>';
 }
 function boardEmblemHTML(p){
   const pk = playlistKeyForSize();
   const pid = playerKey(p);
   const e = rankBook[pid];
-  const d = e && e.data && e.data[pk];
-  let t = d && d.label ? TIERS.indexOf(d.label) : 0;
-  if (t <= 0 && pid === store.trackedId){
+  const d = pk && e && e.data && e.data[pk];
+  let t = d && d.label ? TIERS.indexOf(d.label) : -1;
+  if (t <= 0 && pk && pid === store.trackedId){
     const P = rank.pl[{ p1:'duel', p2:'doubles', p3:'standard' }[pk]];
-    if (P) t = P.tier;
+    if (P && P.tier > 0) t = P.tier;
   }
+  // Unranked art only for a player who IS unranked (placement); an unknown
+  // rank is a neutral "?" plate — the big Unranked badge on every opponent
+  // whose lookup was pending was a fact the tracker did not have (BL-09)
+  if (t < 0) return '<span class="bd-unk" title="' + esc(T.rankUnknown) + '">?</span>';
   return emblemHTML(t > 0 ? t : 0);
 }
 /* ---- measured play type (shared by board and overlay) ----
@@ -6002,22 +6497,43 @@ function boardEmblemHTML(p){
  * aerials, so nothing here calls anyone an aerial threat.
  */
 const SKILL_MIN_HITS = 5;      // at 3 hits one lucky clear moved a player two tiers
+/* Thresholds are km/h (the owner's feed); another unit is converted first
+ * (22/9, audit BL-08): an mph tester saw every player as SOFT TOUCH, a uu/s
+ * feed made everyone a HEAVY HITTER. "GROUND GAME" claimed ground play the
+ * feed cannot see — the label now says only what it measures: power. */
 const POWER_TIERS = [
   { at: 78, icon: 'sword',          label: 'HEAVY HITTER' },    // top decile
   { at: 73, icon: 'arrow-up-right', label: 'POWER STRIKER' },   // upper quartile
-  { at: 64, icon: 'arrow-right',    label: 'GROUND GAME' },     // middle half
+  { at: 64, icon: 'arrow-right',    label: 'MID POWER' },       // middle half
   { at: -Infinity, icon: 'dot',     label: 'SOFT TOUCH' }       // lower quartile
 ];
+const TO_KMH = { kmh: 1, mph: 1.609344, uus: 0.036 };
 /* sk -> {icon, type, avg, max} or null when there is too little to say.
  * Pace suffix: recorded hits/min sits at p10=2.4, p50=4.3, p90=10.0,
  * so only the two extremes get named. */
 function playStyle(sk){
   if (!sk || sk.hits < SKILL_MIN_HITS) return null;
   const avg = sk.sum / sk.hits;
-  const perMin = sk.hits / Math.max(.5, (Date.now() - sk.t0) / 60000);
-  const tier = POWER_TIERS.find(t => avg > t.at);
-  const pace = perMin >= 10 ? ' · CHASER' : perMin < 2.5 ? ' · PATIENT' : '';
+  // Unknown unit, or a lobby where the ball went past its physical ceiling
+  // (a fast-ball mutator): the numbers stand, the type label does not.
+  // demoen sender i km/t-skalaen (se startDemo), ogsaa uden server
+  const k = TO_KMH[unitKey || (typeof conn !== 'undefined' && conn.demo ? 'kmh' : null)];
+  if (!k || live.fastBall) return { icon: '', type: '', avg, max: sk.max };
+  const tier = POWER_TIERS.find(t => avg * k > t.at);
+  // pace on the MATCH clock since the player's first touch — wall time counted
+  // replays, countdowns and pauses and inflated PATIENT
+  const now = playedSeconds();
+  const mins = now !== null && sk.c0 !== null ? (now - sk.c0) / 60 : null;
+  const perMin = mins !== null && mins >= 0.5 ? sk.hits / mins : null;
+  const pace = perMin === null ? '' : perMin >= 10 ? ' · CHASER' : perMin < 2.5 ? ' · PATIENT' : '';
   return { icon: tier.icon, type: tier.label + pace, avg, max: sk.max };
+}
+/* Seconds played on the match clock, or null when the page did not see the
+ * kickoff (a reload mid-match knows only part of the clock). */
+function playedSeconds(){
+  const clock = live.clock, clock0 = live.clock0;
+  if (!live.sawKickoff || typeof clock !== 'number' || typeof clock0 !== 'number') return null;
+  return live.overtime ? clock0 + clock : clock0 - clock;
 }
 function renderBoard(){
   if (!BOARD) return;
@@ -6025,7 +6541,7 @@ function renderBoard(){
   const isFinal = !live.game && !!live.lastGame;
   const g = live.game || live.lastGame;      // keep the final scoreboard up between matches
   if (!g || !g.Game || !g.Players || !g.Players.length){
-    boardHTML(bd, '<div class="bd-wait"><span class="dot"></span>Waiting for match…</div>');
+    boardHTML(bd, '<div class="bd-wait"><span class="dot"></span>' + T.waitMatch + '</div>');
     return;
   }
   const clock = isFinal ? live.lastClock : live.clock;
@@ -6035,11 +6551,15 @@ function renderBoard(){
   let html = (isFinal ? '' : tactBanner())
     + '<div class="bd-top">'
     + '<span class="bd-score blue num">' + num(teams[0] && teams[0].Score) + '</span>'
-    + '<span class="bd-clock num' + (ot ? ' ot' : '') + '">' + fmtClock(clock, ot) + '</span>'
+    // the clock's text is set AFTER boardHTML (22/9, audit BL-04): in the
+    // string it made every second a new string, and the whole live DOM —
+    // ~180 elements, emblems with drop-shadow filters — was torn down and
+    // re-parsed at least once a second on the GPU the game runs on
+    + '<span class="bd-clock num' + (ot ? ' ot' : '') + '" data-clk></span>'
     + '<span class="bd-score orange num">' + num(teams[1] && teams[1].Score) + '</span>'
     + '</div><div class="bd-sub">' + esc(prettyArena(g.Game.Arena))
-    + (ot ? ' · OVERTIME' : '')
-    + (isFinal ? '<span class="bd-final">FINAL — LAST MATCH</span>' : '') + '</div>';
+    + (ot ? ' · ' + T.overtime : '')
+    + (isFinal ? '<span class="bd-final">' + T.finalLast + '</span>' : '') + '</div>';
   for (const i of [0, 1]){
     const players = g.Players.filter(p => p.TeamNum === i).sort((a, b) => (b.Score ?? 0) - (a.Score ?? 0));
     html += '<div class="bd-team ' + (i === 0 ? 'blue' : 'orange') + '"><div class="bd-tname">' + esc(tn(i)) + '</div>';
@@ -6053,14 +6573,14 @@ function renderBoard(){
       if (st){
         // four clearly different SILHOUETTES, so play type never rests on colour
         icon = st.icon; type = st.type;
-        power = gi('bolt') + '<b class="num">' + Math.round(st.avg) + '</b> avg · <b class="num">' + Math.round(st.max) + '</b> max';
+        power = gi('bolt') + '<b class="num">' + Math.round(st.avg) + '</b> ' + T.avgW + ' · <b class="num">' + Math.round(st.max) + '</b> ' + T.maxW;
         barW = Math.round(100 * Math.min(1, st.avg / lobbyMaxAvg));
       }
       html += '<div class="bd-row">'
         + '<span class="bd-badge">' + boardEmblemHTML(p) + (icon ? '<span class="ticon">' + gi(icon) + '</span>' : '') + '</span>'
         + '<div class="bd-main">'
         +   '<div class="bd-line1"><span class="bd-name">' + (isTracked ? gi('star') : '') + esc(p.Name) + '</span>'
-        +   '<span class="bd-ptsv num">' + num(p.Score) + ' <small>PTS</small></span></div>'
+        +   '<span class="bd-ptsv num">' + num(p.Score) + ' <small>' + T.pts + '</small></span></div>'
         +   '<div class="bd-meta">' + (type ? '<span class="type">' + gi(icon) + type + '</span> · ' : '') + boardRankMeta(p) + '</div>'
         +   '<div class="bd-nums">'
         +     (power ? '<span>' + power + '</span>' : '')
@@ -6073,6 +6593,7 @@ function renderBoard(){
     html += '</div>';
   }
   boardHTML(bd, html);
+  paintClockIn(bd, clock, ot);
 }
 
 /* Only touch the DOM when the content actually changed — identical rebuilds
@@ -6081,6 +6602,14 @@ function boardHTML(el, html){
   if (el._last === html) return;
   el._last = html;
   el.innerHTML = html;
+}
+/* The clock lives outside the memoised string (22/9, BL-04): one textContent
+ * write per second instead of a rebuild of the whole lobby. */
+function paintClockIn(el, clock, ot){
+  const ck = el && el.querySelector('[data-clk]');
+  if (!ck) return;
+  const t = fmtClock(clock, ot);
+  if (ck.textContent !== t) ck.textContent = t;
 }
 
 /* ---- compact overlay rendering (?overlay) ----
@@ -6117,7 +6646,7 @@ function renderOverlay(){
   const isFinal = !live.game && !!live.lastGame;
   const g = live.game || live.lastGame;      // keep the final scoreboard up between matches
   if (!g || !g.Game || !g.Players || !g.Players.length){
-    boardHTML(ov, '<div class="ov-wait"><span class="dot"></span>Waiting for match…</div>');
+    boardHTML(ov, '<div class="ov-wait"><span class="dot"></span>' + T.waitMatch + '</div>');
     return;
   }
   const clock = isFinal ? live.lastClock : live.clock;
@@ -6126,11 +6655,11 @@ function renderOverlay(){
   let html = (isFinal ? '' : tactBanner())
     + '<div class="ov-top">'
     + '<span class="ov-score blue num">' + num(teams[0] && teams[0].Score) + '</span>'
-    + '<span class="ov-clock num' + (ot ? ' ot' : '') + '">' + fmtClock(clock, ot) + '</span>'
+    + '<span class="ov-clock num' + (ot ? ' ot' : '') + '" data-clk></span>'
     + '<span class="ov-score orange num">' + num(teams[1] && teams[1].Score) + '</span>'
     + '</div><div class="ov-sub">' + esc(prettyArena(g.Game.Arena))
-    + (ot ? ' · OVERTIME' : '')
-    + (isFinal ? '<span class="ov-final">FINAL</span>' : '') + '</div>';
+    + (ot ? ' · ' + T.overtime : '')
+    + (isFinal ? '<span class="ov-final">' + T.finalTag + '</span>' : '') + '</div>';
   const meRow = g.Players.find(p => playerKey(p) === store.trackedId);
   /* Boldberøringer i kampen (brugerønske 23/8): bjælken skal vise noget spillet
    * IKKE selv viser. Tallet er dit eget, og frekvensen bagved er den samme
@@ -6152,7 +6681,7 @@ function renderOverlay(){
     const norm = perMin != null ? ovNorm.byPlaylist[teamN + 'v' + teamN] : null;
     html += '<div class="ov-touch" title="Your ball touches this match">'
           + '<span class="ov-tv num">' + touches + '</span>'
-          + '<span class="ov-tl">TOUCHES</span>'
+          + '<span class="ov-tl">' + T.touchesW + '</span>'
           + (perMin != null ? '<span class="ov-tr num">' + perMin.toFixed(1) + '<small>/min</small></span>' : '')
           + (norm ? '<span class="ov-tn">normal <b class="num">' + esc(norm) + '</b></span>' : '')
           + '</div>';
@@ -6173,7 +6702,7 @@ function renderOverlay(){
       + (playerKey(p) === store.trackedId ? gi('star', 'ov-star') : '') + chipFor(p) + '</span>').join('');
     html += '<div class="ov-lobby" title="' + esc(T.ovLobbyTitle) + '">'
           + (mine.length ? '<span class="ov-side">' + chips(mine) + '</span>' : '')
-          + '<span class="ov-lobby-lb">VS</span>'
+          + '<span class="ov-lobby-lb">' + T.vsW + '</span>'
           + (opp.length ? '<span class="ov-side">' + chips(opp) + '</span>' : '')
           + '</div>';
   }
@@ -6190,13 +6719,14 @@ function renderOverlay(){
       }
       html += '<div class="ov-row ' + (i === 0 ? 'blue' : 'orange') + (isTracked ? ' tracked' : '') + '">'
         + '<span class="ov-name">' + (isTracked ? gi('star', 'ov-star') : '') + chipFor(p) + (icon ? gi(icon) : '') + esc(p.Name) + '</span>'
-        + '<span class="ov-pts num">' + num(p.Score) + ' <small>PTS</small></span>'
+        + '<span class="ov-pts num">' + num(p.Score) + ' <small>' + T.pts + '</small></span>'
         + '<span class="ov-gas num">' + num(p.Goals) + 'G ' + num(p.Assists) + 'A ' + num(p.Saves) + 'SV</span>'
         + (power ? '<span class="ov-pow">' + power + '</span>' : '')
         + '</div>';
     }
   }
   boardHTML(ov, html);
+  paintClockIn(ov, clock, ot);
 }
 
 function seedAnchorFromLookup(){
@@ -6707,7 +7237,7 @@ if (OVERLAY){
   // Ruden kan have været skjult (spillet lukket, eller hjørnet tomt under
   // kampen). Chrome bremser timere i skjulte sider, så målingen meldes forfra,
   // så snart ruden er fremme igen.
-  addEventListener('visibilitychange', () => { ovLast = ''; });
+  addEventListener('visibilitychange', () => { ovLast = ''; if (typeof ovSoon === 'function') ovSoon(); });
   // Titlen er ét USYNLIGT tegn (U+200B): launcheren genfinder vinduet på det
   // som præfiks, og titelbjælken viser ingen tekst overhovedet. Kassernes
   // geometri (interval nedenfor) hænges bag på, stadig usynlig.
@@ -6730,7 +7260,7 @@ if (OVERLAY){
    * bjælkehøjde ud som (klienthøjde − indre højde) og syr vinduet til. */
   const OV_BOXES = '#sapibanner.on, #overlay .bd-debrief, #overlay .bd-call,'
                  + ' #overlay .ov-touch, #overlay .ov-lobby, #overlay .ov-row.tracked,'
-                 + ' #overlay .ov-wait';
+                 + ' #overlay .ov-wait, #overlay .pausecard';   // 22/9: pause-skiltet ogsaa i bar-vinduets beskaering
   const ovBits = (n, w) => Math.max(0, Math.min(Math.pow(2, w) - 1, Math.round(n))).toString(2).padStart(w, '0');
   const ovHost = GLASS && window.chrome && window.chrome.webview ? window.chrome.webview : null;
   function ovReport(){
@@ -6774,8 +7304,10 @@ if (OVERLAY){
    * MutationObserver fanger enhver ændring, uanset hvem der skrev den; målingen
    * lægges i næste animationsramme, så layoutet er faldet på plads først, og
    * holdes på afstand af sig selv med en bundgrænse, så en live-kamp der tegner
-   * hver ramme ikke måler 60 gange i sekundet. Intervallet bliver stående som
-   * sikkerhedsnet — det fanger det, en observer ikke ser (skærmskift, zoom). */
+   * hver ramme ikke måler 60 gange i sekundet. Hvad der flytter layoutet uden en
+   * DOM-ændring, kalder ovSoon() selv (værtens --ovmax, synlighedsskift), og
+   * Stats-API-banneret har sin egen observer. Et 5-sekunders interval nedenfor
+   * står tilbage som sikkerhedsnet for resten (skærmskift, zoom). */
   let ovQueued = false, ovLastRun = 0;
   function ovSoon(){
     if (ovQueued) return;
@@ -6789,9 +7321,16 @@ if (OVERLAY){
   }
   const ovRoot = document.getElementById('overlay');
   if (ovRoot) new MutationObserver(ovSoon).observe(ovRoot, { childList: true, subtree: true, characterData: true });
+  // Stats-API-banneret bor uden for #overlay (i #topstack) og skifter kun tekst og
+  // klasse: det skal også måles med det samme (review 14/9)
+  const ovSapi = document.getElementById('sapibanner');
+  if (ovSapi) new MutationObserver(ovSoon).observe(ovSapi, { attributes: true, childList: true, subtree: true, characterData: true });
   addEventListener('resize', ovSoon);
   ovReport();
-  setInterval(ovReport, 400);
+  // Sikkerhedsnettet måler hvert 5. sekund (14/9, før hvert 400. ms): observeren
+  // og resize fanger indholds- og størrelsesskift med det samme, og hver måling
+  // tvinger layout i en rude der ligger oven på spillet.
+  setInterval(ovReport, 5000);
   /* Flyt vinduet: alt-træk eller midterklik hvor som helst på kasserne. Værten
    * lader Windows selv køre trækket (WM_NCLBUTTONDOWN), så det føles som at
    * flytte et almindeligt vindue — og gemmer positionen bagefter. */
@@ -6800,7 +7339,8 @@ if (OVERLAY){
       const d = String((e && e.data) || '');
       if (!d.startsWith('max:')) return;
       const n = parseInt(d.slice(4), 10);
-      if (n > 200){ ovMaxFromHost = true; document.documentElement.style.setProperty('--ovmax', n + 'px'); }
+      // en ny --ovmax kan ombryde klyngen uden en DOM-ændring eller resize: mål med det samme (review 14/9)
+      if (n > 200){ ovMaxFromHost = true; document.documentElement.style.setProperty('--ovmax', n + 'px'); ovSoon(); }
     });
     addEventListener('pointerdown', e => {
       if (e.altKey || e.button === 1){ e.preventDefault(); ovHost.postMessage('drag'); }
@@ -6883,10 +7423,25 @@ $('btnPsyLogout').onclick = async () => {
   loadPsy();
 };
 $('setRankKey').value = rankKeyGet();
-$('rankKeyState').textContent = rankKeyGet() ? 'Key saved — lookups active' : 'No key — badges show ?';
-$('btnSaveRankKey').onclick = () => {
-  try{ localStorage.setItem('rlls.rankkey.v1', $('setRankKey').value.trim()); }catch{}
-  $('rankKeyState').textContent = rankKeyGet() ? 'Key saved — lookups active' : 'No key — badges show ?';
+/* The truth about the key is the SERVER's (22/9, audit UI-04): it remembers
+ * the key for every window, so the state line asks it, and an empty save
+ * removes the server's copy too. */
+function paintRankKeyState(){
+  const local = rankKeyGet();
+  if (!HTTP){ $('rankKeyState').textContent = local ? 'Key saved — lookups active' : 'No key — badges show ?'; return; }
+  fetch('/api/rankkey').then(r => r.ok ? r.json() : null).then(j => {
+    const has = !!local || !!(j && j.hasKey);
+    $('rankKeyState').textContent = has ? 'Key stored on this PC — lookups active' : 'No key — badges show ?';
+  }).catch(() => {});
+}
+paintRankKeyState();
+$('btnSaveRankKey').onclick = async () => {
+  const v = $('setRankKey').value.trim();
+  try{ localStorage.setItem('rlls.rankkey.v1', v); }catch{}
+  if (!v && HTTP){
+    try{ await fetch('/api/rankkey', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"key":""}' }); }catch{}
+  }
+  paintRankKeyState();
   rosterSig = '';                       // re-request for the current roster
   markDirty();
 };
@@ -6900,9 +7455,11 @@ $('btnSaveRankKey').onclick = () => {
  * kender den — derfor hentes den herfra i stedet for at blive gaettet. */
 const BALL_SCALE = { uus:{ max:6000, ss:2200 }, kmh:{ max:216, ss:79.2 }, mph:{ max:134.2, ss:49.2 } };
 let ballScale = BALL_SCALE.uus;
+let unitKey = null;                 // resolved unit, or null = unknown (no play-type labels)
 function paintUnitState(u){
   const el = $('unitState');
   if (u && u.ok) ballScale = BALL_SCALE[u.resolved] || BALL_SCALE[u.choice] || ballScale;
+  if (u && u.ok) unitKey = BALL_SCALE[u.resolved] ? u.resolved : (BALL_SCALE[u.choice] ? u.choice : null);
   if (!el) return;
   if (!u || !u.ok){ el.textContent = 'Unit setting unavailable'; return; }
   $('setUnit').value = u.choice || 'auto';
@@ -6910,6 +7467,8 @@ function paintUnitState(u){
     ? (u.resolved ? 'Auto — read from the game as ' + (u.label || u.resolved) : 'Auto — waiting for a supersonic moment to read it from')
     : 'Set to ' + (u.label || u.choice);
 }
+/* km/t er dansk; den engelske flade siger km/h (22/9, audit UI-03). Vaerdien er noeglen kmh. */
+(function(){ const o = document.querySelector('#setUnit option[value="kmh"]'); if (o && LANG !== 'en') o.textContent = 'km/t'; })();
 function syncUnitOnBoot(){
   if (!HTTP) return;
   fetch('/api/unit').then(r => r.ok ? r.json() : null).then(paintUnitState).catch(() => {});
@@ -6927,7 +7486,14 @@ document.addEventListener('click', e => {
   if (!e.target || !e.target.closest) return;
   const btn = e.target.closest('.dc-lb');
   if (btn){ e.preventDefault(); e.stopPropagation(); answerLabel(btn.getAttribute('data-lb')); return; }
-  if (e.target.closest('.debriefcard, .bd-debrief')){
+  // Kun selve debrief-fladerne (22/9, audit BL-03): '.bd-debrief' ramte ogsaa
+  // fokus-, uge- og sessionskortet, saa et klik paa fokuskortets banekode
+  // (kopiering) smed det ventende mærkat væk uden at gemme noget — den eneste
+  // sandhed motoren faar om hans tilstand. Et klik paa en bane-chip er aldrig
+  // "vis mig tallene".
+  if (e.target.closest('.bdf-pack, .fb-pack')) return;
+  if (e.target.closest('#askcard, #debriefcard, #bdDebrief > .bd-debrief:not(.session):not(.focus):not(.weekly),'
+                     + ' #ovDebrief > .bd-debrief:not(.session):not(.focus):not(.weekly)')){
     if (askPending(live.debrief)) answerLabel(null);
     // Spørgsmålet kan være malet FØR friskhedsvinduet udløb og stå fremme
     // efter: askPending er så false, og uden denne gren var klikket dødt —
@@ -6948,7 +7514,7 @@ function trInit(){
    * ikke ind i billedet dér. */
   if (typeof RANKVIEW !== 'undefined' && RANKVIEW) return;
   $('trTitle').textContent = T.trTitle; $('trBody').textContent = T.trBody;
-  $('trBody2').textContent = T.trBody2; $('trName').placeholder = T.trName;
+  $('trBody2').textContent = T.trBody2; $('trName').placeholder = T.trName; $('trName').setAttribute('aria-label', T.trName);
   $('trYes').textContent = T.trYes; $('trNo').textContent = T.trNo;
   $('fbChip').textContent = T.fbChip; $('fbTitle').textContent = T.fbTitle;
   $('fbText').placeholder = T.fbPh; $('fbSendBtn').textContent = T.fbSend;
@@ -7474,8 +8040,9 @@ function pitchInit(){
    * naa render() — dér laeses mine.length uden vagt (uncaught i rAF).
    * Vinduet sendes med (8/9); et svar til et andet vindue end det valgte
    * (bruger klikkede videre, mens et kald var i luften) smides vaek. */
+  let retryT = null;
   const load = () => { if (!HTTP) return; const asked = win;
-    fetch('/api/pitch?window=' + encodeURIComponent(asked)).then(r => r.ok ? r.json() : null)
+    fetch('/api/pitch?window=' + encodeURIComponent(asked)).then(r => { if (r.status === 503 && !retryT){ retryT = setTimeout(() => { retryT = null; load(); }, (Number(r.headers.get('Retry-After')) || 30) * 1000); } return r.ok ? r.json() : null; })
     .then(p => { if (!p || !Array.isArray(p.mine) || !Array.isArray(p.opps) || !p.layers || asked !== win) return; lastData = p; paint(); }).catch(() => {}); };
   load();
   setInterval(load, 5 * 60e3);
@@ -7513,7 +8080,7 @@ function diceInit(){
 diceInit();
 
 if (new URLSearchParams(location.search).has('demo')) startDemo();
-else { connectGame(); loadLatestDebrief(); syncTrackedOnBoot(); syncUnitOnBoot(); }
+else { connectGame(); loadLatestDebrief(); syncTrackedOnBoot(); syncUnitOnBoot(); checkFirstRun(); }
 </script>
 </body>
 </html>

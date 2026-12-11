@@ -12,11 +12,63 @@ read raw TCP, so live game data flows through the companion server's TCP→SSE
 bridge. The single HTML file alone still gives you demo mode, stored history,
 rank tracking and exports.
 
+## Install
+
+Windows: run `RL-Tracker-Setup.exe` (from the
+[latest release](https://github.com/HilsenFar/rl-tracker-releases/releases/latest)).
+It installs per user into `%LOCALAPPDATA%\Programs\RL Tracker` — no admin rights —
+and puts **RL Tracker** and **Stop RL Tracker** in the Start menu. The installer is
+not code-signed, so SmartScreen shows its "unknown publisher" box once: *More
+info → Run anyway*. Updating = run the newer installer on top; it replaces the
+app and never touches your data. A first install can import the data from an old
+`RL-Tracker-Portable` folder (the zip era, up to v2026.09.08).
+
+The installed folder (since 10/9-2026):
+
+```
+RL Tracker\
+  RLTracker.exe        start — hidden server + overlay, opens the board (arg `stop` closes both)
+  RLTrackerServer.exe  the server (Node single-executable); RLOverlay.exe + WebView2 dlls
+  app\                 the board, ds.css, fonts, skins, director\ (coach engine), ranks\ (badges)
+  data\                YOUR data: profile, matches\, reports\, rank cache, labels, log
+  tools\               second-screen board, overlay on/off, feedback export
+  docs\                this file and COACH/INSTALL-AI as .txt
+```
+
+`server.js` tells the two layouts apart by `app\RLLiveTracker.html`: with it, data
+lives in `data\` (and any old data files found next to the exe are moved in on
+first start); without it (the flat zip layout, Linux, `node server.js`) everything
+stays in one folder as before. `RL_ROOT` / `RL_DIRECTOR_DIR` still override for dev.
+
+## What leaves this machine
+
+`director-ai.json` below is `data\director-ai.json` in the installed folder. The
+server creates it on first start.
+
+- Rank lookups (on by default): the player ids in your lobby, and your own id
+  after each online match, go to `https://collect.gitato.net/v1/rank`, which
+  sends back their ranks (see *Default: the gitato relay* below). Like any web
+  server, the relay sees your IP address. Turn it off with `"rankRelay": false`
+  in `director-ai.json` or `RANK_RELAY=off`.
+- Update check: one anonymous request to api.github.com a day. Turn it off with
+  `"updateCheck": false` in `director-ai.json` or `UPDATE_CHECK=0`.
+- Feedback box: the text you type and the app version, sent to
+  collect.gitato.net when you press Send. While you are in the test round,
+  your tester name and upload id go with it.
+- Test round, only if you joined: see *Test round* below.
+
+The tracker sends nothing else unless you set up one of the optional services
+yourself: a reader account of your own, a RapidAPI key, or an AI provider for
+the voice layer. The reader-account and RapidAPI sections below say what those
+services receive. An AI provider receives each match's debrief numbers and your
+last three debriefs.
+
 ## Quick start
 
 1. Enable the game's Stats API once:
    - Close Rocket League.
-   - Open `<install dir>\TAGame\Config\DefaultStatsAPI.ini`
+   - Open `<install dir>\TAGame\Config\TAStatsAPI.ini` (`DefaultStatsAPI.ini` if
+     you don't have that file; the game reads TAStatsAPI.ini first)
      - Steam: `...\Steam\steamapps\common\rocketleague\TAGame\Config\`
      - Epic: `...\Epic Games\rocketleague\TAGame\Config\`
    - Set `PacketSendRate` to `120` (0 = disabled; 120 is the game's own cap and
@@ -29,11 +81,13 @@ rank tracking and exports.
      with the `STATSAPI_INI` environment variable.
 
 Updates: the tracker checks once a day whether a newer release exists
-(github.com/HilsenFar/rl-tracker-releases — a single anonymous GitHub API
-call, no player data ever leaves your PC) and shows a quiet card on the
-board linking the download page. Disable with `"updateCheck": false` in
+(github.com/HilsenFar/rl-tracker-releases; one anonymous GitHub API call that
+carries no player data) and shows a quiet card on the board linking the
+download page. Disable with `"updateCheck": false` in
 `director-ai.json` or the `UPDATE_CHECK=0` environment variable.
-2. Run `node server.js` and open `http://localhost:8341/`.
+2. Start the tracker: Start menu > **RL Tracker** in the installed version, or
+   `node server.js` from a source checkout. Then open `http://localhost:8341/`
+   (the installed version opens it for you).
 3. The tracker auto-connects while a match is running (online, offline or LAN).
    Click your own row once to track your personal stats across matches.
 
@@ -48,8 +102,10 @@ online matches. The rank card therefore uses an honest self-tracking model:
   since the last division change.
 - Tap **▲ Div up / ▼ Div down** when the game shows a division change — the app
   builds your personal progression history ("last div up: net +4 over 9 games").
-- Emblems come from the locally installed RocketStats plugin images (served as
-  PNG via the companion server) with original SVG fallbacks.
+- Emblems ship with the app in `ranks\` (see *Rank badges on every player*),
+  served as PNG by the companion server. A locally installed RocketStats plugin
+  folder covers a name the bundle lacks, and original SVG shields are the last
+  fallback.
 
 **Offline/LAN sessions** (game launched without EAC): the RocketStats
 BakkesMod plugin broadcasts live MMR on `ws://localhost:8085`; the tracker
@@ -117,7 +173,9 @@ is what leaves the machine — the five platforms it serves are epic, steam,
 playstation, xbox and switch, and Steam alone is looked up by its id64. A player
 whose platform the feed reports as `Unknown` is never sent anywhere.
 
-The key stays in your browser. The free plan allows only **10 player lookups per
+The key is kept in your browser and by the companion server in `rank-cache.json`
+(`data\rank-cache.json` in the installed folder), so every window on this PC can
+look up; the server never serves that file. The free plan allows only **10 player lookups per
 day** and a 3v3 lobby holds six players, so a successful lookup is cached for
 **30 days** per player on both client and server — the server's cache persists to
 disk and survives restarts, and opponents are looked up before teammates. A
@@ -151,9 +209,9 @@ Tests: `node scripts/run-tests.js` runs every `director/test/*.test.js` file
 holds your RapidAPI key and your personal telemetry and `/api/playerranks` has
 no authentication — on an open port anyone on the network could spend your
 10 lookups/day. The board and the overlay both run locally, so normal use needs
-nothing more. To open a board on another device, start it with `HOST=0.0.0.0`
-(`set HOST=0.0.0.0` before `Start-RL-Tracker.bat`); replacing the stored key
-stays restricted to this machine either way.
+nothing more. To open a board on another device, start the server with the
+environment variable `HOST=0.0.0.0`; replacing the stored key stays restricted
+to this machine either way.
 
 **The server is not optional for live play.** A browser cannot read the game's
 raw TCP feed, so everything live comes through it:
@@ -177,8 +235,9 @@ must fetch means adding it to `PUBLIC_FILES` in `server.js`.
 
 ## Overlay (én skærm)
 
-Spiller du på én skærm, kan trackerens kort ligge oven på spillet — start det
-med `Start-Overlay.bat` i portable-mappen.
+Spiller du på én skærm, kan trackerens kort ligge oven på spillet. Det starter
+selv sammen med trackeren; lukkede du det fra bakken, starter `tools\Start-Overlay.bat`
+det igen, og filen `overlay-fra.txt` i `data\` holder det slukket.
 
 Siden 23/8-2026 er overlayet et **gennemsigtigt vindue** (`RLOverlay.exe`,
 kilde i `overlay-host/`): kun kortene tegnes, og hver anden pixel er spillet
@@ -242,27 +301,35 @@ første start. Åbn den og sæt `provider` — tre gratis-venlige muligheder:
   systemprompter *stille* på små GPU'er — kommer debriefs på engelsk, lav en
   afledt model med `PARAMETER num_ctx 8192` i en Modelfile.
 - **NVIDIA NIM (gratis dev-konto):** nøgle fra build.nvidia.com i
-  `providers.nvidia.key`, `"provider": "nvidia"`. Kørt i drift med
-  `openai/gpt-oss-20b` + `"extraBody": {"reasoning_effort": "low"}`.
+  `providers.nvidia.key`, `"provider": "nvidia"`. Standardmodellen
+  `openai/gpt-oss-20b` (kørt i drift med `"extraBody": {"reasoning_effort": "low"}`)
+  lukkede NVIDIA 18/11-2026 (HTTP 410). Sæt en anden model fra build.nvidia.com i
+  `providers.nvidia.model`.
 - **Anthropic:** nøgle i `providers.anthropic.key`, `"provider": "anthropic"`.
 
 AI'en må kun **omformulere** — hvert tal valideres mod kampens data før det
 vises, og fejler kaldet, står skabelon-debriefen der allerede. Nøglefilen
 serveres aldrig over HTTP og pakkes aldrig i zips.
 
-## Testversion: feedback
+## Test round (opt-in)
 
-Denne udgave er en test-build, og dine kamp-data hjælper med at kalibrere
-coachen. To måder — begge fuldt gennemsigtige:
+The first time you open the board, it asks once whether to join the test round.
+Your answer is stored in `data\feedback.json`.
 
-- **Automatisk (hvis `feedback.json` ligger i mappen):** kamp-digests og
-  rapporter deles i baggrunden til en **privat** GitHub-repo hos udvikleren.
-  Sendes ALDRIG: API-nøgler (rank/AI) — og dine personlige kamp-mærker kun
-  hvis `includeLabels` er sat til true af dig selv. Serverloggen siger tydeligt
-  ved opstart at deling er aktiv. Vil du ikke dele: **slet `feedback.json`**,
-  så er den slået fra. Fjernes helt før et offentligt launch.
-- **Manuelt:** `Export-Feedback.bat` pakker samme data til én zip på
-  skrivebordet, som du selv sender.
+- Yes: every 5 minutes, while no match is running, the tracker uploads new or
+  changed files to `https://collect.gitato.net`: `matches\*.json|html`,
+  `reports\*.json|html`, `profile.json`, `reach-state.json` (daily open counts,
+  no content) and the name you typed. It never sends API keys (`rank-cache.json`,
+  `director-ai.json`) or `form-state.json`. Your match labels (`labels.json`) go
+  only if you set `"includeLabels": true` in `feedback.json` yourself. The server
+  log says at startup when sharing is on.
+- No: none of these files are uploaded, and the question does not come back.
+  Rank lookups and the update check above still run unless you turn them off.
+- Leave later: stop the tracker, set `"enabled": false` in
+  `data\feedback.json`, and start it again.
+- By hand: `tools\Export-Feedback.bat` packs your matches, reports, profile
+  and a few state files into one zip on your desktop, and you send it yourself.
+  It uploads nothing.
 
 ## Coach-rapporter med din egen AI
 

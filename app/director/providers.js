@@ -4,6 +4,12 @@
  * (budget, retry, grounding); this file only translates a request and reads a
  * response. Adding a backend should mean adding a row here and nothing else.
  *
+ * A row may bring three optional things of its own (11/12-2026, first used by
+ * the Claude Code row at the bottom): `send` (its own transport, with post()'s
+ * signature, when the backend is not an HTTP endpoint), `locate` (where it is,
+ * or why it cannot be reached) and `pauseRetryMs` (after how long a paused
+ * voice may try this backend again without the config having changed).
+ *
  * Everything below was verified against primary documentation or measured on
  * the user's own machine (2026-07-27) — the notes say which, because several
  * of these details fail SILENTLY when wrong:
@@ -119,7 +125,12 @@ const PROVIDERS = {
     // of NIM's hosted model references (guided_json is documented for
     // SELF-HOSTED containers only). So we probe and degrade rather than assume.
     structured: 'probe',
-    defaultModel: 'google/gemma-3-27b-it',   // widest documented multilingual claim (140+ languages)
+    // 22/9: gemma-3-27b-it was retired on NIM 12/5-2026 (measured HTTP 410) —
+    // a tester who pasted only a key failed on every call. gpt-oss-20b is what
+    // the owner has run since M3 (6/6 grounding, 1.5-4.3 s); low reasoning
+    // effort keeps the thinking inside MAX_TOKENS.
+    defaultModel: 'openai/gpt-oss-20b',
+    defaultExtraBody: { reasoning_effort: 'low' },
     headers: p => ({ authorization: 'Bearer ' + p.key, accept: 'application/json' }),
     body: openaiBody, read: openaiRead, usage: openaiUsage
   },
@@ -156,9 +167,24 @@ const PROVIDERS = {
   }
 };
 
-/* Resolve a custom provider's endpoint from its baseUrl once, so the request
- * path doesn't re-parse a URL on every call. */
+/* The owner's own Claude Code login (11/12-2026): a fifth row that exists only
+ * where director/claude-cli.js does. That file carries the row AND its
+ * transport (it starts a program instead of calling an endpoint), and it is
+ * kept out of the installer, the Linux package and the source mirror
+ * (scripts/ship-list.mjs OWNER_ONLY) — Anthropic does not allow a third-party
+ * product to offer claude.ai login or plan limits, so the route is never
+ * offered to testers. Without the file the table has the four rows above.
+ * Nothing here may throw: this module is loaded on the server's start path. */
+try{
+  const cli = require('./claude-cli');
+  if (cli && cli.ROW) PROVIDERS['claude-cli'] = cli.ROW;
+}catch{}
+
+/* Where a call goes. HTTP rows: host/port/path (a custom provider's are read
+ * from its baseUrl). A row with `locate` is not an endpoint at all — it says
+ * where its program is, or null when it cannot be started. */
 function resolveEndpoint(def, p){
+  if (def.locate){ const l = def.locate(p); return l && !l.error ? l : null; }
   if (!def.fromBaseUrl) return { secure: def.secure, host: def.host, port: def.port, path: def.path };
   const raw = String(p.baseUrl || '').trim().replace(/\/+$/, '');
   if (!raw) return null;

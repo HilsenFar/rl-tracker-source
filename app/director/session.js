@@ -119,6 +119,7 @@ function relabelReport(r){
  * the previous player's evening leaks into the next player's report, and the
  * owner's weekly (which reads ROOT/reports) never sees a guest's sessions. */
 function rehome(dir, pid, urlBase, opts){
+  curMemo = null;
   if (state) save();
   ROOT = dir;
   URL_BASE = urlBase || '/reports/';
@@ -145,6 +146,7 @@ function lastActivity(open){
 function onMatchStart(){ matchInProgressAt = Date.now(); }
 
 function init(opts){
+  curMemo = null;
   ROOT = opts.root;
   OWNER_ROOT = opts.root;
   MATCH_DIR = opts.matchesDir || path.join(ROOT, 'matches');
@@ -164,6 +166,7 @@ function init(opts){
 
 /* Called by director.onDigest after every valid match (collecting included). */
 function onMatch(ev){
+  curMemo = null;
   if (!state) return;
   const digest = ev.digest || {}, debrief = ev.debrief || {};
   // whose match this is: the debrief says (director stamps coachee on every
@@ -238,6 +241,18 @@ function tick(){
   return null;
 }
 
+/* Deviations smaller than this share of his normal get no verdict in the
+ * session report: no "weakest", no note, no mission (22/9, audit voice-08). */
+const SIG_FLOOR = 0.05;
+/* Drift in the report: the halves as "% of your normal" (new reports), or the
+ * raw touch-power averages a report stored before 22/9 carries. */
+function ratioTxt(d, half){
+  const ratio = half === 1 ? d.firstRatio : d.secondRatio;
+  if (Number.isFinite(ratio)) return Math.round(ratio * 100) + '%';
+  const raw = half === 1 ? d.firstAvg : d.secondAvg;
+  return Number.isFinite(raw) ? M.fmt('hit_power_avg', raw) : '–';
+}
+
 /* ---- PAUSE-SIGNALET (25/8-2026, brugerens idé fra 10/8) ----
  * Den bløde bror til rapportens stop-signal — LIVE, mellem kampene, ikke
  * først når aftenen er slut. To niveauer:
@@ -256,15 +271,32 @@ try{ reach = require('./reach'); }catch{}
 const PAUSE_FOLLOW_MS = 5 * 60 * 1000;
 const PAUSE_MUTE_AFTER = 3;
 
+/* Touch power against each match's OWN pre-match normal (22/9, audit
+ * engine-05). The raw average mixed playlists: normals are 3v3 68, 2v2 73,
+ * 1v1 68, and session-2026-09-08-2301 (2x 3v3 then 3x 1v1) got "touch power
+ * fell 15% — consider stopping" from the switch alone; per match against its
+ * own normal the drift was -7.9%. Rows without a normal (the metric's first
+ * match in that playlist) drop out, as do mutator rows (mvalOf). */
+function powerRatio(r){
+  const v = mvalOf(r, 'hit_power_avg');
+  const b = r && r.metrics ? mbase(r.metrics.hit_power_avg) : null;
+  return Number.isFinite(v) && b !== null && b > 1e-9 ? v / b : null;
+}
+function powerDrift(h1, h2){
+  const avg0 = a => a.reduce((x, y) => x + y, 0) / a.length;
+  const r1 = h1.map(powerRatio).filter(Number.isFinite), r2 = h2.map(powerRatio).filter(Number.isFinite);
+  if (!r1.length || !r2.length) return null;
+  const a1 = avg0(r1), a2 = avg0(r2);
+  // pct = second half against first, both measured as "share of own normal"
+  return { firstRatio: a1, secondRatio: a2, pct: a1 > 1e-9 ? (a2 - a1) / a1 : 0 };
+}
+
 function pauseEval(rows){
   const ms = rows.filter(r => !r.private);
   if (ms.length < 3) return null;
-  const pavg = a => a.reduce((x, y) => x + y, 0) / a.length;
   const h1 = ms.slice(0, Math.floor(ms.length / 2)), h2 = ms.slice(Math.ceil(ms.length / 2));
-  const hp1 = h1.map(r => mvalOf(r, 'hit_power_avg')).filter(Number.isFinite);
-  const hp2 = h2.map(r => mvalOf(r, 'hit_power_avg')).filter(Number.isFinite);
-  const drift = hp1.length && hp2.length && pavg(hp1) > 1e-9
-    ? (pavg(hp2) - pavg(hp1)) / pavg(hp1) : null;
+  const pd = powerDrift(h1, h2);
+  const drift = pd ? pd.pct : null;
   let lossStreak = 0;
   for (let i = ms.length - 1; i >= 0 && ms[i].result === 'L'; i--) lossStreak++;
   let earlyConceded = 0;
@@ -362,6 +394,7 @@ function mvalOf(r, id){
 
 /* Recorder TCP closed after a real connection = the game was shut down. */
 function onGameDisconnect(){
+  curMemo = null;
   if (!state || !state.open) return null;
   return finish('disconnect');
 }
@@ -390,7 +423,16 @@ function files(){
  * Same contract as the report: every number is either measured tonight or the
  * player's own pre-session normal (the {v,b,bn} stored per match). Never
  * written to disk — it would be a report that is wrong one match later. */
+let curMemo = null;        // {at, v} — nulstilles når kampe lander eller sessionen flytter
+const CUR_MEMO_MS = 2500;  // 18/9: boardet poller 1-2 Hz under kamp; genbygningen voksede
+                           // med aftenens kampe og blokerede feed-køen ([feed]-hakmåleren)
 function current(){
+  if (curMemo && Date.now() - curMemo.at < CUR_MEMO_MS) return curMemo.v;
+  const v = buildCurrent();
+  curMemo = { at: Date.now(), v };
+  return v;
+}
+function buildCurrent(){
   if (!state || !state.open || !state.open.matches.length) return null;
   const open = state.open;
   const wl = { w: 0, l: 0, u: 0 };
@@ -447,6 +489,7 @@ function current(){
 
 /* Close the open session; report if it holds enough matches, drop silently otherwise. */
 function finish(reason){
+  curMemo = null;
   // Pause-signalet: sluttede aftenen uden en ny kamp efter et forslag, blev
   // forslaget fulgt — den bedste udgang, og den nulstiller habitueringen.
   if (state && state.pause && state.pause.pending){
@@ -610,8 +653,8 @@ function pickVariety(chosen, prevShown, ranked, earlyConceded, info){
         + ' mål indkasseret i kampens første minut: ' + p.what + '.';
   } else if (p.coupling.includes('aerial')){
     reason = en
-      ? 'Variety for your own aerial goal — no measurement behind it (the feed has no air data): ' + (p.whatEn || p.what) + '.'
-      : 'Afveksling til dit eget aerial-mål — ingen måling bag (feedet har ingen luftdata): ' + p.what + '.';
+      ? 'Variety for your own aerial goal (the weekly report shows your time in the air and touches with the ball in the air): ' + (p.whatEn || p.what) + '.'
+      : 'Afveksling til dit eget aerial-mål (ugerapporten viser din tid i luften og dine berøringer med bolden i luften): ' + p.what + '.';
   } else {
     reason = en
       ? 'Variety, no measured coupling tonight: ' + (p.whatEn || p.what) + '.'
@@ -630,9 +673,8 @@ function radarPositions(){
   if (RADAR_POS) return RADAR_POS;
   let positions = {};
   try{
-    const readJ = f => { try{ return JSON.parse(fs.readFileSync(path.join(__dirname, f), 'utf8')); }catch{ return null; } };
-    const pos = readJ('pack-positions.json');
-    if (pos) positions = radar.packZones(pos, [readJ('pack-catalog.json'), readJ('pack-catalog-prejump.json')].filter(Boolean));
+    // same loader and catalog order as weekly (22/9, audit engine-07)
+    positions = radar.loadPositions(__dirname).positions;
   }catch(e){ log('[radar] pack-positions kunne ikke laeses (tag-niveauet alene): ' + (e.message || e)); positions = {}; }
   RADAR_POS = positions;
   return RADAR_POS;
@@ -774,13 +816,18 @@ function buildReport(open, reason){
       if (!M.DEFS[id]) continue;
       const v = mvalOf(r, id);
       if (!Number.isFinite(v)) continue;
-      const a = byPl[id] || (byPl[id] = { vals: [], bases: [], baseNs: [] });
+      const a = byPl[id] || (byPl[id] = { vals: [], b: null, bn: 0 });
       a.vals.push(v);
-      // no baseline in the debrief = the metric's very first match. Falling back
-      // to profile.json here would read a baseline this session is already
-      // folded into — leave it out instead.
+      // The FIRST pre-match normal of the evening (22/9, audit engine-04), the
+      // same one the board's session panel (buildCurrent) and weekly use.
+      // Averaging every match's pre-match normal let tonight's own earlier
+      // matches into "your normal" (EWMA folds each one in): 246 of 1295
+      // mature trend rows moved >= 3 points, and a metric 2% UNDER the
+      // pre-session normal was tagged strongest. No baseline in the debrief =
+      // the metric's very first match; falling back to profile.json would read
+      // a normal this session is already folded into, so it stays out.
       const b = mbase(r.metrics[id]);
-      if (b !== null){ a.bases.push(b); a.baseNs.push(mbaseN(r.metrics[id])); }
+      if (b !== null && a.b === null){ a.b = b; a.bn = mbaseN(r.metrics[id]); }
     }
   }
   const trends = [];
@@ -788,11 +835,10 @@ function buildReport(open, reason){
     const a = accum[pl][id];
     if (!a || !a.vals.length) continue;
     const sessionAvg = avg(a.vals);
-    const baselineAvg = a.bases.length ? avg(a.bases) : null;
-    // Baseline maturity = how many matches the normal rests on NOW (the last
-    // match's baseline, which is the largest since it only grows). Downstream
-    // (missions, focus) must not aim at a normal built on a handful of matches.
-    const baselineN = a.baseNs.length ? Math.max(...a.baseNs) : 0;
+    // field names kept (baselineAvg is read by missions, focus.js and stored
+    // reports); the value is now the pre-session normal and its maturity
+    const baselineAvg = a.b;
+    const baselineN = a.bn;
     // noPct metrics (signed counts near zero) compare in absolute terms only —
     // a percentage against a ~0 baseline is noise, not a finding.
     const deltaPct = baselineAvg !== null && M.ranked(id) && Math.abs(baselineAvg) > 1e-9
@@ -809,8 +855,11 @@ function buildReport(open, reason){
   const ranked = trends.filter(t => t.goodness !== null && t.mature).sort((a, b) => a.goodness - b.goodness);
   const key = t => t.playlist + '|' + t.id;                    // trends are per playlist now
   // sign matters: only metrics actually below/above normal may be tagged
-  const weakest = ranked.filter(t => t.goodness < 0).slice(0, 2).map(key);
-  const strongest = ranked.filter(t => t.goodness > 0).slice(-2).reverse().map(key);
+  // Noise floor (22/9, audit voice-08): 'weakest: hardest touch (1% below your
+  // normal)' headlined a 2W-2L evening, with a note and a mission to match. A
+  // deviation under SIG_FLOOR is within his normal and gets no verdict.
+  const weakest = ranked.filter(t => t.goodness < -SIG_FLOOR).slice(0, 2).map(key);
+  const strongest = ranked.filter(t => t.goodness > SIG_FLOOR).slice(-2).reverse().map(key);
   const byKey = {}; for (const t of trends) byKey[key(t)] = t;
 
   // --- tilt analysis: measured patterns only, phrased as measurements
@@ -819,12 +868,9 @@ function buildReport(open, reason){
   // Touch power is the mutator's in an unlimited-boost match (6/9): such a
   // match keeps its place in the evening's halves but contributes no value,
   // so a 130-power artefact in the second half can never read as "+57%".
-  const hp1 = h1.map(r => mvalOf(r, 'hit_power_avg')).filter(Number.isFinite);
-  const hp2 = h2.map(r => mvalOf(r, 'hit_power_avg')).filter(Number.isFinite);
-  const drift = hp1.length && hp2.length
-    ? { firstAvg: avg(hp1), secondAvg: avg(hp2),
-        pct: avg(hp1) > 1e-9 ? (avg(hp2) - avg(hp1)) / avg(hp1) : 0 }
-    : null;
+  // per match against its own normal (powerDrift, 22/9) — a playlist switch
+  // alone must never read as a fall
+  const drift = powerDrift(h1, h2);
   let earlyConceded = 0, lateOwn = 0;
   for (const r of ms) for (const g of r.goals || []){
     if (!g.own && !g.ot && g.clock !== null && g.clock > 240) earlyConceded++;   // conceded in the match's first minute
@@ -836,15 +882,15 @@ function buildReport(open, reason){
   const tilt = { sequence, drift, earlyConceded, lateOwn, lossStreak, stop,
     stopText: EN()
       ? (stop
-        ? 'Consider stopping for tonight: touch power fell ' + absPct(drift.pct) + ' from the first half of the session to the last, and the last ' + lossStreak + ' matches ended in losses. The measurements point down — a break costs less than a tilt streak.'
+        ? 'Consider stopping for tonight: touch power against your normal fell ' + absPct(drift.pct) + ' from the first half of the session to the last, and the last ' + lossStreak + ' matches ended in losses. The measurements point down — a break costs less than a tilt streak.'
         : 'No stop signal in the measurements' + (drift ? ' (touch power drift ' + pctS(drift.pct) + (lossStreak >= 2 ? ', ' + lossStreak + ' losses in a row' : '') + ')' : '') + '.')
       : (stop
-        ? 'Overvej at stoppe for i aften: touchkraften faldt ' + absPct(drift.pct) + ' fra sessionens første til sidste halvdel, og de sidste ' + lossStreak + ' kampe endte i nederlag. Målingerne peger nedad — en pause koster mindre end en tilt-stribe.'
+        ? 'Overvej at stoppe for i aften: touchkraften målt mod din normal faldt ' + absPct(drift.pct) + ' fra sessionens første til sidste halvdel, og de sidste ' + lossStreak + ' kampe endte i nederlag. Målingerne peger nedad — en pause koster mindre end en tilt-stribe.'
         : 'Intet stop-signal i målingerne' + (drift ? ' (touchkraft-drift ' + pctS(drift.pct) + (lossStreak >= 2 ? ', ' + lossStreak + ' nederlag i træk' : '') + ')' : '') + '.') };
 
   // --- missions: measurable targets from the weakest baselined metrics
   const missions = [];
-  for (const t of ranked.filter(t => t.goodness < 0).slice(0, 3))
+  for (const t of ranked.filter(t => t.goodness < -SIG_FLOOR).slice(0, 3))
     missions.push({ id: t.id, playlist: t.playlist,
       text: EN()
         ? cap(t.label) + ' ' + (t.direction > 0 ? '≥' : '≤') + ' ' +
@@ -992,7 +1038,7 @@ function buildReport(open, reason){
   const notes = [];
   for (const t of ranked){
     if (notes.length >= 2) break;
-    if (t.goodness >= 0) continue;
+    if (t.goodness >= -SIG_FLOOR) continue;            // within his normal: no note (22/9)
     const rule = RULES.find(r => r.metric === t.id);
     if (!rule) continue;
     const lang = EN() ? 'en' : 'da';
@@ -1034,19 +1080,31 @@ function buildReport(open, reason){
   // change IS the improvement, and "(-5%)" next to "strongest" reads wrong.
   const goodTxt = t => EN() ? absPct(t.goodness) + ' better than your normal in ' + t.playlist
                             : absPct(t.goodness) + ' bedre end normalt i ' + t.playlist;
-  const badTxt = t => EN() ? absPct(t.goodness) + ' below your normal in ' + t.playlist
-                           : absPct(t.goodness) + ' under normalt i ' + t.playlist;
+  // "worse", never "below" (22/9, audit voice-07): on lower-is-better metrics
+  // the value ROSE ("time below 15 boost 18% below your normal" when it went
+  // 31% -> 37%). A share metric quotes its two values: "71% below" for 13%
+  // against 44% reads as a fall of 71 points.
+  const isShare = t => /%$/.test(M.fmt(t.id, t.sessionAvg));
+  const badTxt = t => isShare(t)
+    ? (EN() ? M.fmt(t.id, t.sessionAvg) + ' against your normal ' + M.fmt(t.id, t.baselineAvg) + ' in ' + t.playlist
+            : M.fmt(t.id, t.sessionAvg) + ' mod normalt ' + M.fmt(t.id, t.baselineAvg) + ' i ' + t.playlist)
+    : (EN() ? absPct(t.goodness) + ' worse than your normal in ' + t.playlist
+            : absPct(t.goodness) + ' dårligere end normalt i ' + t.playlist);
   const headline = EN()
     ? (stop
       ? wl.w + 'W-' + wl.l + 'L — touch power fell ' + absPct(drift.pct) + ' along the way. Consider stopping.'
       : weakT
         ? wl.w + 'W-' + wl.l + 'L — weakest: ' + weakT.label + ' (' + badTxt(weakT) + ').'
-        : wl.w + 'W-' + wl.l + 'L across ' + ms.length + ' matches.')
+        : ranked.length
+          ? wl.w + 'W-' + wl.l + 'L across ' + ms.length + ' matches — no weak spot beyond your normal.'
+          : wl.w + 'W-' + wl.l + 'L across ' + ms.length + ' matches.')
     : (stop
       ? wl.w + 'W-' + wl.l + 'L — touchkraften faldt ' + absPct(drift.pct) + ' undervejs. Overvej at stoppe.'
       : weakT
         ? wl.w + 'W-' + wl.l + 'L — svagest: ' + weakT.label + ' (' + badTxt(weakT) + ').'
-        : wl.w + 'W-' + wl.l + 'L over ' + ms.length + ' kampe.');
+        : ranked.length
+          ? wl.w + 'W-' + wl.l + 'L over ' + ms.length + ' kampe — intet svagt punkt uden for din normal.'
+          : wl.w + 'W-' + wl.l + 'L over ' + ms.length + ' kampe.');
   const strongBit = strongT ? (EN() ? 'Strongest: ' : 'Stærkest: ') + strongT.label + ' (' + goodTxt(strongT) + ')' : '';
   const weakBit = weakT ? (EN() ? 'weakest: ' : 'svagest: ') + weakT.label + ' (' + badTxt(weakT) + ')' : '';
   const lines = EN()
@@ -1054,6 +1112,7 @@ function buildReport(open, reason){
       'Session over: ' + ms.length + ' matches, ' + wl.w + 'W-' + wl.l + 'L (' + plStr + ').',
       strongT || weakT
         ? cap([strongBit, weakBit].filter(Boolean).join(' · ')) + '.'
+        : ranked.length ? 'No measurement more than 5% from your normal tonight.'
         : 'Baseline still building — metric trends arrive once your normal is in place.',
       primary ? 'Primary training pack: ' + primary.name + ' (' + primary.code + ').' : 'The report is ready.'
     ]
@@ -1061,6 +1120,7 @@ function buildReport(open, reason){
       'Session slut: ' + ms.length + ' kampe, ' + wl.w + 'W-' + wl.l + 'L (' + plStr + ').',
       strongT || weakT                              // show whichever side exists
         ? cap([strongBit, weakBit].filter(Boolean).join(' · ')) + '.'
+        : ranked.length ? 'Ingen måling mere end 5 % fra din normal i aften.'
         : 'Baseline under opbygning — metrik-trends kommer, når din normal er på plads.',
       primary ? 'Primær træningsbane: ' + primary.name + ' (' + primary.code + ').' : 'Rapporten er klar.'
     ];
@@ -1070,10 +1130,8 @@ function buildReport(open, reason){
     lines[0] = lines[0].replace(/\.$/, '') + (EN()
       ? ' · ' + privateMs.length + ' private lobb' + (privateMs.length === 1 ? 'y' : 'ies') + ' shown, not counted.'
       : ' · ' + privateMs.length + ' privat' + (privateMs.length === 1 ? '' : 'e') + ' lobby' + (privateMs.length === 1 ? '' : 'er') + ' vist, ikke talt.');
-  if (mutatorMs.length)
-    lines[0] = lines[0].replace(/\.$/, '') + (EN()
-      ? ' · ' + mutatorMs.length + ' with unlimited boost — boost, distance and touch power not measured.'
-      : ' · ' + mutatorMs.length + ' med ubegrænset boost — boost, afstand og slagkraft ikke målt.');
+  if (mutatorMs.length)   // per kind (17/9): "3 med ubegrænset boost — … · 1 med hurtig bold — …"
+    lines[0] = lines[0].replace(/\.$/, '') + ' · ' + M.mutatorSummary(mutatorMs.map(r => r.mutators), EN()) + '.';
   // radar-banen naevnes for sig (7/9): navn + kode ordret fra valget
   let headlineOut = headline;
   if (radarPack){
@@ -1133,6 +1191,23 @@ function renderHTML(r){
     ? Math.floor(r.durationMin / 60) + (en ? ' h ' : ' t ') + (r.durationMin % 60) + ' min'
     : r.durationMin + ' min';
 
+  // Hero tiles (22/9, audit UI-10): the four numbers a screenshot should carry.
+  // An MMR tile appears only when buildReport hands over r.mmr — measured
+  // points inside [startedAt, endedAt + 10 min], one entry per playlist:
+  // [{ playlist: '2v2', from: 425, to: 440 }]. Without it: no tile, no guess.
+  const tile = (v, label, cls) => '<div class="hero-t"><b' + (cls ? ' class="' + cls + '"' : '') + '>' + v + '</b><span>' + label + '</span></div>';
+  const conv = r.totals.conversion !== null ? ' · ' + Math.round(r.totals.conversion * 100) + '%' : '';
+  const mmrTiles = (Array.isArray(r.mmr) ? r.mmr : [])
+    .filter(x => x && Number.isFinite(x.from) && Number.isFinite(x.to) && typeof x.playlist === 'string')
+    .map(x => { const d = x.to - x.from;
+      return tile((d > 0 ? '+' : '') + d, 'MMR ' + esc(x.playlist) + ' · ' + x.to, d > 0 ? 'up' : d < 0 ? 'dn' : ''); }).join('');
+  const heroHtml = '<div class="hero">' +
+    tile(r.wl.w + '–' + r.wl.l + (r.wl.u ? '–' + r.wl.u + '?' : ''), en ? 'Won – lost' : 'Vundet – tabt') +
+    tile(r.matches.length, en ? 'Matches' : 'Kampe') +
+    tile(r.totals.goals, (en ? 'Goals · ' : 'Mål · ') + r.totals.shots + (en ? ' shots' : ' skud') + conv) +
+    tile(durText, en ? 'Played' : 'Spillet') +
+    mmrTiles + '</div>\n';
+
   const stopBanner = r.tilt.stop
     ? '<div class="card stop"><strong>' + (en ? 'Tilt guard' : 'Tilt-vagt') + '</strong><p>' + esc(r.tilt.stopText) + '</p></div>'
     : '';
@@ -1152,8 +1227,8 @@ function renderHTML(r){
       '<span class="chip">' + pl.goals + (en ? ' goals / ' : ' mål / ') + pl.shots + (en ? ' shots' : ' skud') +
       (pl.conversion !== null ? ' · ' + Math.round(pl.conversion * 100) + (en ? '% conversion' : '% konvertering') : '') + '</span></div>' +
       '<div class="scroll"><table><thead><tr>' + (en
-        ? '<th>Start</th><th>Res.</th><th>Score</th><th>Goals</th><th>Ast.</th><th>Saves</th><th>Shots</th><th>Touch</th>'
-        : '<th>Start</th><th>Res.</th><th>Score</th><th>Mål</th><th>Ass.</th><th>Redn.</th><th>Skud</th><th>Touch</th>') + '</tr></thead>' +
+        ? '<th>Start</th><th>Res.</th><th class="num">Score</th><th class="num">Goals</th><th class="num">Ast.</th><th class="num">Saves</th><th class="num">Shots</th><th class="num">Touch</th>'
+        : '<th>Start</th><th>Res.</th><th class="num">Score</th><th class="num">Mål</th><th class="num">Ass.</th><th class="num">Redn.</th><th class="num">Skud</th><th class="num">Touch</th>') + '</tr></thead>' +
       '<tbody>' + rows + '</tbody></table></div></div>';
   }).join('');
   // Private lobbies: shown so the evening is told whole, tagged so nobody
@@ -1164,17 +1239,30 @@ function renderHTML(r){
     '<td class="' + (m.result === 'W' ? 'W' : m.result === 'L' ? 'L' : 'muted') + '">' + (m.result || '–') + '</td>' +
     '<td class="num">' + myScore(m) + '</td>' +
     '<td class="num">' + m.me.goals + '</td><td class="num">' + m.me.shots + '</td><td class="num">' + m.me.touches + '</td></tr>').join('');
-  // Unlimited boost (6/9): named, not hidden — the rows above carry the tag,
-  // this says what the tag means for the numbers
+  // Mutators (6/9 boost, 17/9 ball): named, not hidden — the rows above carry
+  // the tag, this says what each tag means for the numbers. Counted per kind
+  // from the rows; a report stored before 17/9 carries only the count, and
+  // that count was unlimited boost — the only mutator that existed then.
   const mutN = r.mutatorMatches | 0;
-  const mutNote = mutN
+  const kinds = M.mutatorCounts((Array.isArray(r.matches) ? r.matches : []).map(m => m.mutators));
+  if (!Object.keys(kinds).length && mutN) kinds.unlimited_boost = mutN;
+  const ubN = kinds.unlimited_boost | 0, fbN = kinds.ball_max_speed | 0, rcN = kinds.boost_recharge | 0;
+  const mutNote = (rcN
     ? '<p class="muted" style="font-size:12.5px">' + (en
-      ? mutN + (mutN === 1 ? ' match' : ' matches') + ' with <strong>unlimited boost</strong> (mutator): boost, distance and touch power are not measured for ' + (mutN === 1 ? 'it' : 'them') + ' — with the boost pinned at 100 the car is always at full speed, so a hard touch is the mutator’s, not yours — and enter neither trends, missions, the touch-power drift nor your normal. W/L, goals, first touches on kickoffs, touches and demos still count.'
-      : mutN + (mutN === 1 ? ' kamp' : ' kampe') + ' med <strong>ubegrænset boost</strong> (mutator): boost, afstand og slagkraft er ikke målt for ' + (mutN === 1 ? 'den' : 'dem') + ' — med boosten låst på 100 kører bilen altid i fuld fart, så et hårdt touch er mutatorens, ikke dit — og indgår hverken i trends, missioner, touchkraft-driften eller din normal. W/L, mål, førstetouch på kickoffs, touches og demoer tæller stadig.') + '</p>'
-    : '';
+      ? rcN + (rcN === 1 ? ' match' : ' matches') + ' with <strong>recharging boost</strong> (mutator "Boost Amount: Recharge"): boost, distance and touch power are not measured for ' + (rcN === 1 ? 'it' : 'them') + ' — the tank refills itself, so boost management, driving and a hard touch are the mutator’s, not yours — and enter neither trends, missions, the touch-power drift nor your normal. W/L, goals, first touches on kickoffs, touches and demos still count.'
+      : rcN + (rcN === 1 ? ' kamp' : ' kampe') + ' med <strong>genopladende boost</strong> (mutatoren "Boost Amount: Recharge"): boost, afstand og slagkraft er ikke målt for ' + (rcN === 1 ? 'den' : 'dem') + ' — tanken fylder sig selv, så boost-styring, kørsel og et hårdt touch er mutatorens, ikke dine — og indgår hverken i trends, missioner, touchkraft-driften eller din normal. W/L, mål, førstetouch på kickoffs, touches og demoer tæller stadig.') + '</p>'
+    : '') + (ubN
+    ? '<p class="muted" style="font-size:12.5px">' + (en
+      ? ubN + (ubN === 1 ? ' match' : ' matches') + ' with <strong>unlimited boost</strong> (mutator): boost, distance and touch power are not measured for ' + (ubN === 1 ? 'it' : 'them') + ' — with the boost pinned at 100 the car is always at full speed, so a hard touch is the mutator’s, not yours — and enter neither trends, missions, the touch-power drift nor your normal. W/L, goals, first touches on kickoffs, touches and demos still count.'
+      : ubN + (ubN === 1 ? ' kamp' : ' kampe') + ' med <strong>ubegrænset boost</strong> (mutator): boost, afstand og slagkraft er ikke målt for ' + (ubN === 1 ? 'den' : 'dem') + ' — med boosten låst på 100 kører bilen altid i fuld fart, så et hårdt touch er mutatorens, ikke dit — og indgår hverken i trends, missioner, touchkraft-driften eller din normal. W/L, mål, førstetouch på kickoffs, touches og demoer tæller stadig.') + '</p>'
+    : '') + (fbN
+    ? '<p class="muted" style="font-size:12.5px">' + (en
+      ? fbN + (fbN === 1 ? ' match' : ' matches') + ' with a <strong>fast ball</strong> (mutator "Ball Max Speed"): touch power — average, hardest and kickoff touch — is not measured for ' + (fbN === 1 ? 'it' : 'them') + ': the ball’s speed off a touch is the mutator’s ceiling, not your power, and enters neither trends, missions, the touch-power drift nor your normal. Boost, distance, W/L, goals, first touches on kickoffs, touches and demos still count.'
+      : fbN + (fbN === 1 ? ' kamp' : ' kampe') + ' med <strong>hurtig bold</strong> (mutatoren "Ball Max Speed"): slagkraft — touchkraft, hårdeste touch og kickoff-touchkraft — er ikke målt for ' + (fbN === 1 ? 'den' : 'dem') + ': boldens fart efter et touch er mutatorens loft, ikke din kraft, og indgår hverken i trends, missioner, touchkraft-driften eller din normal. Boost, afstand, W/L, mål, førstetouch på kickoffs, touches og demoer tæller stadig.') + '</p>'
+    : '');
   const privCard = privRows
     ? '<div class="card"><div class="plhead"><strong>' + (en ? 'Private lobbies' : 'Private lobbyer') + '</strong><span class="chip">' + (en ? 'shown, not counted' : 'vist, ikke talt') + '</span></div>' +
-      '<div class="scroll"><table><thead><tr><th>Start</th><th>Playlist</th><th>Type</th><th>Res.</th><th>Score</th><th>' + (en ? 'Goals' : 'Mål') + '</th><th>' + (en ? 'Shots' : 'Skud') + '</th><th>Touch</th></tr></thead>' +
+      '<div class="scroll"><table><thead><tr><th>Start</th><th>Playlist</th><th>Type</th><th>Res.</th><th class="num">Score</th><th class="num">' + (en ? 'Goals' : 'Mål') + '</th><th class="num">' + (en ? 'Shots' : 'Skud') + '</th><th class="num">Touch</th></tr></thead>' +
       '<tbody>' + privRows + '</tbody></table></div>' +
       '<p class="muted" style="font-size:12.5px">' + (en
         ? 'A private lobby is whoever the host invited, at whatever level the host chose — it enters neither W/L, trends, missions nor your normal.'
@@ -1186,12 +1274,23 @@ function renderHTML(r){
     const mark = r.weakest.includes(k) ? ' <span class="tag bad">' + (en ? 'weakest' : 'svagest') + '</span>'
       : r.strongest.includes(k) ? ' <span class="tag good">' + (en ? 'strongest' : 'stærkest') + '</span>'
       : t.mature === false ? ' <span class="tag">baseline ' + t.baselineN + '/' + M.MIN_BASELINE + '</span>' : '';
+    // Δ column (22/9, audit UI-02). Colour only where the engine gives a
+    // verdict: a ranked metric beyond the noise floor, or a noPct count with a
+    // direction. A share metric the engine does not rank shows its move in
+    // percentage points, uncoloured: "+0" for 25% -> 29% was the old reading,
+    // and direction-0 metrics (time off the ground) came out green.
+    const verdictCls = g => Math.abs(g) < SIG_FLOOR ? 'muted' : (g >= 0 ? 'b-good' : 'b-bad');
+    const isPct = /%$/.test(M.fmt(t.id, t.sessionAvg));
+    const hasDelta = t.delta !== null && t.delta !== undefined && Number.isFinite(t.delta);
     const delta = t.deltaPct !== null
-      ? '<td class="num ' + (t.goodness >= 0 ? 'b-good' : 'b-bad') + '">' + pctS(t.deltaPct) + '</td>'
-      : t.delta !== null && t.delta !== undefined     // absolute for noPct metrics
-        ? '<td class="num ' + (t.delta * t.direction >= 0 ? 'b-good' : 'b-bad') + '">' +
+      ? '<td class="num ' + verdictCls(t.goodness) + '">' + pctS(t.deltaPct) + '</td>'
+      : hasDelta && M.DEFS[t.id].noPct     // absolute for noPct metrics (signed counts)
+        ? '<td class="num ' + (t.direction ? (t.delta * t.direction >= 0 ? 'b-good' : 'b-bad') : 'muted') + '">' +
           (t.delta >= 0 ? '+' : '') + (Math.round(t.delta * 10) / 10) + '</td>'
-        : '<td class="num muted">–</td>';
+        : hasDelta && isPct
+          ? '<td class="num muted" title="' + (en ? 'percentage points' : 'procentpoint') + '">' +
+            (t.delta >= 0 ? '+' : '') + Math.round(t.delta * 100) + ' pp</td>'
+          : '<td class="num muted">–</td>';
     return '<tr><td>' + esc(cap(t.label)) + mark + '</td>' +
       '<td>' + esc(t.playlist || '–') + '</td>' +
       '<td class="num">' + M.fmt(t.id, t.sessionAvg) + '</td>' +
@@ -1203,20 +1302,22 @@ function renderHTML(r){
     '<span class="seq ' + (x === 'W' ? 'W' : x === 'L' ? 'L' : '') + '">' + esc(x) + '</span>').join('');
   const driftHtml = r.tilt.drift
     ? (en
-      ? 'Touch power average, first half of the matches: <strong>' + M.fmt('hit_power_avg', r.tilt.drift.firstAvg) +
-        '</strong> · second half: <strong>' + M.fmt('hit_power_avg', r.tilt.drift.secondAvg) +
+      ? (Number.isFinite(r.tilt.drift.firstRatio) ? 'Touch power against your normal' : 'Touch power average') + ', first half of the matches: <strong>' + ratioTxt(r.tilt.drift, 1) +
+        '</strong> · second half: <strong>' + ratioTxt(r.tilt.drift, 2) +
         '</strong> (drift <strong>' + pctS(r.tilt.drift.pct) + '</strong>).'
-      : 'Touchkraft-snit, kampene i første halvdel: <strong>' + M.fmt('hit_power_avg', r.tilt.drift.firstAvg) +
-        '</strong> · sidste halvdel: <strong>' + M.fmt('hit_power_avg', r.tilt.drift.secondAvg) +
+      : (Number.isFinite(r.tilt.drift.firstRatio) ? 'Touchkraft mod din normal' : 'Touchkraft-snit') + ', kampene i første halvdel: <strong>' + ratioTxt(r.tilt.drift, 1) +
+        '</strong> · sidste halvdel: <strong>' + ratioTxt(r.tilt.drift, 2) +
         '</strong> (drift <strong>' + pctS(r.tilt.drift.pct) + '</strong>).')
     : (en ? 'Touch power drift: too few measurements to compare the session’s halves.'
           : 'Touchkraft-drift: for få målinger til at sammenligne sessionens halvdele.');
 
   const missionsHtml = r.missions.length
     ? '<ol class="missions">' + r.missions.map(m => '<li>' + esc(m.text) + '</li>').join('') + '</ol>'
-    : '<p class="muted">' + (en
-      ? 'Baseline still building — missions arrive once your normal is in place.'
-      : 'Baseline under opbygning — missioner kommer, når din normal er på plads.') + '</p>';
+    : '<p class="muted">' + ((r.trends || []).some(t => t.mature)
+      ? (en ? 'No measurement more than 5% from your normal tonight — no mission needed.'
+            : 'Ingen måling mere end 5 % fra din normal i aften — ingen mission nødvendig.')
+      : (en ? 'Baseline still building — missions arrive once your normal is in place.'
+            : 'Baseline under opbygning — missioner kommer, når din normal er på plads.')) + '</p>';
 
   // 'Primær:' foelger det foerste maalte kort — staar radar-banen paa plads 0,
   // er det kortet paa plads 1 (7/9)
@@ -1262,7 +1363,7 @@ function renderHTML(r){
     /* NITRO (27/8) — samme plade som ugerapporten og trackeren. Selvstaendig
      * fil: ingen billed-afhaengighed, og fonten er progressiv (findes naar
      * rapporten laeses fra /reports/, falder ellers tilbage til Segoe UI). */
-    '@font-face{font-family:"Archivo";src:url("../archivo-var.woff2") format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap}\n' +
+    '@font-face{font-family:"Archivo";src:url("/archivo-var.woff2") format("woff2"),url("../archivo-var.woff2") format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap}\n' +
     ':root{--bg:#05080F;--panel:#16233E;--panel2:#0B1424;--line:rgba(150,175,210,.13);--text:#EAF2FF;--muted:#9BA8BE;--good:#35D08C;--bad:#F85149;--accent:#3FB3FF;--warn:#FFC94A;--teal:#27D9C0;--cut:13px;' +
       '--chamfer:inset 0 1px 0 rgba(196,224,255,.24),inset 1px 0 0 rgba(196,224,255,.11),inset -1px 0 0 rgba(0,0,0,.38),inset 0 -1px 0 rgba(0,0,0,.60);' +
       '--e2:0 1px 0 rgba(0,0,0,.85),0 2px 4px rgba(0,0,0,.55),0 10px 22px rgba(0,0,0,.38)}\n' +
@@ -1305,18 +1406,25 @@ function renderHTML(r){
     '.scroll{overflow-x:auto}\n' +
     'ul.tilt{margin:6px 0 0 20px}ul.tilt li{margin:4px 0}\n' +
     'footer{color:var(--muted);font-size:12.5px;margin-top:26px;border-top:1px solid var(--line);padding-top:12px}\n' +
+    /* UI 5.5 (22/9, audit UI-10): identity + hero numbers. A screenshot of the
+     * report travels without its URL, so the top of the page says what made it. */
+    '.brand{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:11px;font-stretch:72%;font-weight:700;letter-spacing:.26em;text-transform:uppercase;color:var(--muted)}\n' +
+    '.brand::before{content:"";width:18px;height:3px;flex:none;background:var(--teal)}\n' +
+    '.brand b{color:var(--text);font-weight:800}\n' +
+    '.hero{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:8px;margin:14px 0 10px}\n' +
+    '.hero-t{background:linear-gradient(180deg,rgba(255,255,255,.045),rgba(0,0,0,.10)),var(--panel);border:1px solid var(--line);border-radius:3px;padding:10px 12px 9px;box-shadow:var(--chamfer)}\n' +
+    '.hero-t b{display:block;font-size:30px;font-stretch:112%;font-weight:850;line-height:1.05;letter-spacing:-.01em;font-variant-numeric:tabular-nums;color:var(--text);white-space:nowrap}\n' +
+    '.hero-t b.up{color:var(--good)}.hero-t b.dn{color:var(--bad)}\n' +
+    '.hero-t span{display:block;margin-top:4px;font-size:10.5px;font-stretch:75%;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}\n' +
     reportTheme.CSS +
     '</style></head><body><div class="wrap">\n' +
+    '<p class="brand"><b>RL Live Tracker</b> · ' + (en ? 'session report' : 'sessionsrapport') + '</p>\n' +
     '<h1>' + (en ? 'Tonight’s session' : 'Aftenens session') + '</h1>\n' +
     '<div class="sub">' + esc(danishDate(r.startedAt, en)) + ' · ' + hhmm(r.startedAt) + '–' + hhmm(r.endedAt) + '</div>\n' +
-    '<div>' +
-      '<span class="chip">' + r.matches.length + (en ? ' matches' : ' kampe') + '</span>' +
-      '<span class="chip">' + r.wl.w + 'W–' + r.wl.l + 'L' + (r.wl.u ? '–' + r.wl.u + '?' : '') + '</span>' +
-      '<span class="chip">' + durText + '</span>' +
-      '<span class="chip">' + r.totals.goals + (en ? ' goals / ' : ' mål / ') + r.totals.shots + (en ? ' shots' : ' skud') +
-      (r.totals.conversion !== null ? ' · ' + Math.round(r.totals.conversion * 100) + '%' : '') + '</span>' +
-      (mutN ? '<span class="chip">' + mutN + ' × ' + esc(M.mutatorLabel(['unlimited_boost'], en)) + '</span>' : '') +
-    '</div>\n' + stopBanner +
+    heroHtml +
+    (Object.keys(kinds).length
+      ? '<div>' + Object.keys(kinds).map(k => '<span class="chip">' + esc(kinds[k] + ' × ' + M.mutatorLabel([k], en)) + '</span>').join('') + '</div>\n'
+      : '') + stopBanner +
     '<h2>' + (en ? 'Summary per playlist' : 'Resumé pr. playlist') + '</h2>\n' + plCards + radarHtml + mutNote + privCard +
     '<h2>' + (en ? 'Metric trends against your normal' : 'Metrik-trends mod din normal') + '</h2>\n' +
     '<div class="card"><div class="scroll"><table><thead>' +
@@ -1341,7 +1449,8 @@ function renderHTML(r){
     '<h2>' + (en ? 'Strategy notes' : 'Strateginoter') + '</h2>\n' + notesHtml +
     '<footer>' + (en
       ? 'Generated ' + esc(danishDate(r.at, en)) + ' at ' + hhmm(r.at) + ' · session report (' + esc(r.reason) + ') · every number is measured by the tracker — no invented benchmarks.'
-      : 'Genereret ' + esc(danishDate(r.at)) + ' kl. ' + hhmm(r.at) + ' · session-rapport (' + esc(r.reason) + ') · alle tal er målt af trackeren — ingen opfundne benchmarks.') + '</footer>\n' +
+      : 'Genereret ' + esc(danishDate(r.at)) + ' kl. ' + hhmm(r.at) + ' · session-rapport (' + esc(r.reason) + ') · alle tal er målt af trackeren — ingen opfundne benchmarks.') +
+      '<br>RL Live Tracker · rltracker.gitato.net</footer>\n' +
     '</div></body></html>\n';
 }
 

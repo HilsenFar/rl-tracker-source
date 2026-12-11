@@ -13,6 +13,20 @@ const path = require('path');
 const root = path.resolve(process.argv[2] || '.');
 const matchDir = path.join(root, 'matches');
 if (!fs.existsSync(matchDir)){ console.error('no matches/ under ' + root); process.exit(1); }
+/* A running tracker holds profile.json in memory and rewrites the whole file on
+ * its next match or label — every baseline this replay folded would be gone
+ * without a word (audit engine-06). server.js keeps tracker.pid in its data
+ * folder while it runs; refuse that folder until the tracker is closed. */
+{
+  let pid = null;
+  try{ pid = parseInt(fs.readFileSync(path.join(root, 'tracker.pid'), 'utf8'), 10); }catch{}
+  let alive = false;
+  if (pid > 0 && pid !== process.pid){ try{ process.kill(pid, 0); alive = true; }catch(e){ alive = e && e.code === 'EPERM'; } }
+  if (alive){
+    console.error('The tracker is running on ' + root + ' (pid ' + pid + '). Close it first (Start menu: Stop RL Tracker), then run replay again.');
+    process.exit(1);
+  }
+}
 if (process.argv.includes('--fresh')){ try{ fs.unlinkSync(path.join(root, 'profile.json')); }catch{} }
 
 const M = require('./metrics');

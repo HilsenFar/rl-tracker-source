@@ -33,6 +33,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const prefetch = require('./prefetch');   // startup bytes read async (22/9, SP-01)
 const store = require('./store.js');
 const M = require('./metrics.js');
 
@@ -50,13 +51,22 @@ const NIGHT_MIN_NIGHTS = 2;        // ...on at least 2 of the last 3 nights
  * robust z units) and statistically clear of noise: |mean|·√n / PHYS_SD ≥ SIG,
  * with PHYS_SD the per-match spread of the index measured in the blind test
  * (0.71). So 22 matches at −0.4 speak, 8 matches at −0.4 do not (they need −0.6). */
-const LOW = -0.3, VERY_LOW = -0.7, HIGH = 0.3, PHYS_SD = 0.7, SIG = 2.5;
+/* PHYS_SD 0.7 -> 0.82 (22/9): with airborne_share out of the index (three
+ * components, see PHYS below) the per-match spread on the owner's archive went
+ * 0.746 -> 0.869 (555 matches, same robust-z recipe); scaled by that ratio so
+ * the SIG gate keeps its meaning. The index mean moved +0.06 -> -0.07: the
+ * aerial learning curve had been lifting it. */
+const LOW = -0.3, VERY_LOW = -0.7, HIGH = 0.3, PHYS_SD = 0.82, SIG = 2.5;
 const PERSIST_DAY = -0.15;         // a play-day counts as "low" for persistence at or below this
 const PERSIST_MIN = 2;             // ...and at least 2 of the window's play-days (and at least half) must be low
 const NIGHT_REL = 1.5;             // night share in the window must be 1.5× the player's own 60-day night share
 const LOSING_Z = -2;               // binomial z of the window's wins against the baseline win rate
 const SERIES_DAYS = 28;            // play-days kept for the sparkline
-const PHYS = ['speed_avg', 'airborne_share', 'touches_per_min', 'kickoff_self_speed'];
+/* airborne_share left the index (22/9, audit product-04): it is the owner's
+ * aerial LEARNING curve (rising since August, robust z +0.58 on average), and
+ * it lifted the body index by ~0.15 on its own — half the HIGH gate — while
+ * masking phys_low. It lives in the weekly's aerial-goal rows now. */
+const PHYS = ['speed_avg', 'touches_per_min', 'kickoff_self_speed'];
 const Z_CAP = 3;
 
 let ROOT = null, DIR = null, log = () => {};
@@ -66,10 +76,13 @@ const p2 = n => String(n).padStart(2, '0');
 function playDay(iso){
   const t = Date.parse(iso);
   if (!Number.isFinite(t)) return null;
-  const d = new Date(t - DAY_START_HOUR * 3600e3);
+  const d = new Date(t);
+  // A play-day follows the local clock, including 23/25-hour DST days.
+  if (d.getHours() < DAY_START_HOUR) d.setDate(d.getDate() - 1);
   return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
 }
 function calDay(t){ const d = new Date(t); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); }
+function daysBack(t, n){ const d = new Date(t); d.setDate(d.getDate() - n); return d.getTime(); }
 const median = a => { const s = [...a].sort((x, y) => x - y); const n = s.length; return n ? (n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2) : null; };
 const mad = a => { const m = median(a); const d = median(a.map(x => Math.abs(x - m))); return d == null ? null : 1.4826 * d; };
 const mean = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
@@ -91,17 +104,48 @@ function init(opts){
 
 /* The debriefs this machine holds for the current coachee: one per valid
  * match, with the engine's metric values. Setup/seed notes and abandoned
- * matches are skipped. */
+ * matches are skipped.
+ *
+ * Parsed ONCE per file (14/9-2026). update() used to re-read every debrief
+ * after every match: 563 files on the tracker's USB exFAT drive took 12-18 s
+ * on the main thread right at the podium, while build() itself needs ~20 ms.
+ * A debrief's metrics and match fields are written once — the voice only
+ * swaps ros/problem/advice/tape later, and a profile rebuild runs in its own
+ * process (replay.js) — so the file name is the key and only a new name is
+ * read. The cache keeps just what build() reads, not the whole debrief. A
+ * file that fails to parse is not remembered, so it is tried again next
+ * time, as before; a valid JSON that is not a match debrief is remembered as
+ * null. Output is identical to the uncached reader (checked 14/9 against the
+ * live archive). */
+const debCache = new Map();        // folder -> Map(file name -> slim debrief | null)
+function slimDebrief(j){
+  if (!j || j.setup || !j.match || !j.at || !Array.isArray(j.metrics)) return null;
+  const m = j.match;
+  return {
+    at: j.at, private: j.private,
+    match: { file: m.file, playlistSize: m.playlistSize, playlist: m.playlist, mutators: m.mutators,
+             private: m.private, result: m.result, abandoned: m.abandoned },
+    metrics: j.metrics.filter(x => x && typeof x.value === 'number' && PHYS.includes(x.id))
+                      .map(x => ({ id: x.id, value: x.value }))
+  };
+}
 function loadDebriefs(dir){
   let names = [];
   try{ names = fs.readdirSync(dir); }catch{ return []; }
+  let cache = debCache.get(dir);
+  if (!cache) debCache.set(dir, cache = new Map());
+  const present = new Set(names);
+  for (const f of [...cache.keys()]) if (!present.has(f)) cache.delete(f);
   const out = [];
   for (const f of names){
     if (!f.endsWith('-debrief.json')) continue;
-    let j = null;
-    try{ j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); }catch{ continue; }
-    if (!j || j.setup || !j.match || !j.at || j.match.abandoned || !Array.isArray(j.metrics)) continue;
-    out.push(j);
+    if (!cache.has(f)){
+      let j;
+      try{ j = JSON.parse(prefetch.readText(path.join(dir, f))); }catch{ continue; }
+      cache.set(f, slimDebrief(j));
+    }
+    const j = cache.get(f);
+    if (j && !j.match.abandoned) out.push(j);
   }
   return out;
 }
@@ -133,17 +177,20 @@ function build(debriefs, opts){
     // mutator's, and even touches/kickoff approach are driven under it. It
     // gets no physical index and does not enter the robust baseline.
     const mutated = Array.isArray(j.match.mutators) && j.match.mutators.length > 0;
+    // The owner's private card is observation-only; guest coaching deliberately
+    // omits this flag, even when matchKind is private. Both may count as nights.
+    const observational = j.private === true || j.match.private === true;
     rows.push({ t, day: playDay(new Date(t).toISOString()), cal: calDay(t), night: new Date(t).getHours() < NIGHT_BEFORE,
-                size, result: j.match.result === 'W' ? 'W' : j.match.result === 'L' ? 'L' : null, vals, file: j.match.file || null,
-                mutated });
+                size, result: observational ? null : j.match.result === 'W' ? 'W' : j.match.result === 'L' ? 'L' : null, vals, file: j.match.file || null,
+                mutated, observational });
   }
   rows.sort((a, b) => a.t - b.t);
 
   // robust baselines per playlist size, from the last BASE_DAYS
-  const since = now - BASE_DAYS * 864e5;
+  const since = daysBack(now, BASE_DAYS);
   const base = {};
   for (const r of rows){
-    if (r.t < since || r.mutated) continue;
+    if (r.t < since || r.mutated || r.observational) continue;
     const b = base[r.size] || (base[r.size] = { n: 0, metrics: {} });
     b.n++;
     for (const id of PHYS) if (r.vals[id] != null) (b.metrics[id] = b.metrics[id] || []).push(r.vals[id]);
@@ -162,7 +209,7 @@ function build(debriefs, opts){
   for (const r of rows){
     const bm = baseline[r.size] && baseline[r.size].metrics;
     const zs = [];
-    if (bm && !r.mutated) for (const id of PHYS){
+    if (bm && !r.mutated && !r.observational) for (const id of PHYS){
       const b = bm[id];
       if (b && r.vals[id] != null) zs.push(clamp((r.vals[id] - b.median) / b.mad, -Z_CAP, Z_CAP));
     }
@@ -182,7 +229,7 @@ function build(debriefs, opts){
     .map(d => ({ day: d.day, n: d.n, w: d.w, l: d.l, night: d.night, phys: d.physN ? r2(d.physSum / d.physN) : null, physN: d.physN }));
 
   // the window: last WINDOW_PLAYDAYS play-days with data, no older than WINDOW_MAX_BACK days
-  const oldest = calDay(now - WINDOW_MAX_BACK * 864e5);
+  const oldest = calDay(daysBack(now, WINDOW_MAX_BACK));
   const win = days.filter(d => d.day >= oldest).slice(-WINDOW_PLAYDAYS);
   const wN = win.reduce((a, d) => a + d.n, 0);
   const wPhysN = win.reduce((a, d) => a + d.physN, 0);
@@ -197,7 +244,7 @@ function build(debriefs, opts){
   // nights: the last 3 calendar nights (today counts), matches before 06:00
   const nights = [];
   for (let k = 0; k < 3; k++){
-    const cal = calDay(now - k * 864e5);
+    const cal = calDay(daysBack(now, k));
     nights.push({ cal, n: rows.filter(r => r.cal === cal && r.night).length });
   }
   const nightHits = nights.filter(x => x.n >= NIGHT_MIN_PER_NIGHT);
@@ -228,13 +275,13 @@ function build(debriefs, opts){
       const very = wPhys <= VERY_LOW;
       signals.push({ id: 'phys_low', level: very ? 'verylow' : 'low', value: r2(wPhys), n: wPhysN, from: span.from, to: span.to,
         text: en
-          ? 'Speed, airtime, touches and kickoff approach have been ' + (very ? 'well ' : '') + 'below your normal for ' + pd(span.playDays) + ': ' + fmtZ(wPhys) + ' (' + wPhysN + ' matches).'
-          : 'Fart, luft-tid, berøringer og kickoff-tilgang har ligget ' + (very ? 'langt ' : '') + 'under din normal i ' + pd(span.playDays) + ': ' + fmtZ(wPhys) + ' (' + wPhysN + ' kampe).' });
+          ? 'Speed, touches and kickoff approach have been ' + (very ? 'well ' : '') + 'below your normal for ' + pd(span.playDays) + ': ' + fmtZ(wPhys) + ' (' + wPhysN + ' matches).'
+          : 'Fart, berøringer og kickoff-tilgang har ligget ' + (very ? 'langt ' : '') + 'under din normal i ' + pd(span.playDays) + ': ' + fmtZ(wPhys) + ' (' + wPhysN + ' kampe).' });
     } else if (wPhys >= HIGH && persistentHigh){
       signals.push({ id: 'phys_high', level: 'high', value: r2(wPhys), n: wPhysN, from: span.from, to: span.to,
         text: en
-          ? 'Speed, airtime and touches above your normal for ' + pd(span.playDays) + ': ' + fmtZ(wPhys) + ' (' + wPhysN + ' matches).'
-          : 'Fart, luft-tid og berøringer over din normal i ' + pd(span.playDays) + ': ' + fmtZ(wPhys) + ' (' + wPhysN + ' kampe).' });
+          ? 'Speed, touches and kickoff approach above your normal for ' + pd(span.playDays) + ': ' + fmtZ(wPhys) + ' (' + wPhysN + ' matches).'
+          : 'Fart, berøringer og kickoff-tilgang over din normal i ' + pd(span.playDays) + ': ' + fmtZ(wPhys) + ' (' + wPhysN + ' kampe).' });
     }
   }
   if (span && pWin != null && wW + wL >= MIN_RESULT_MATCHES){
@@ -258,12 +305,14 @@ function build(debriefs, opts){
   let summary;
   const readySizes = Object.entries(baseline).filter(([, b]) => b.ready).map(([s]) => s);
   if (!rows.length) summary = en ? 'No matches yet.' : 'Ingen kampe endnu.';
+  else if (!span) summary = en ? 'No matches in the last ' + WINDOW_MAX_BACK + ' days.' : 'Ingen kampe de sidste ' + WINDOW_MAX_BACK + ' dage.';
   else if (!readySizes.length){
     const best = Object.entries(baseline).sort((a, b) => b[1].n - a[1].n)[0];
-    summary = en ? 'Learning your normal: ' + best[1].n + '/' + MIN_BASE + ' matches in ' + best[0] + '.'
-                 : 'Lærer din normal: ' + best[1].n + '/' + MIN_BASE + ' kampe i ' + best[0] + '.';
+    summary = !best
+      ? (en ? 'No comparable matches for your normal yet.' : 'Ingen sammenlignelige kampe til din normal endnu.')
+      : en ? 'Learning your normal: ' + best[1].n + '/' + MIN_BASE + ' matches in ' + best[0] + '.'
+           : 'Lærer din normal: ' + best[1].n + '/' + MIN_BASE + ' kampe i ' + best[0] + '.';
   }
-  else if (!span) summary = en ? 'No matches in the last ' + WINDOW_MAX_BACK + ' days.' : 'Ingen kampe de sidste ' + WINDOW_MAX_BACK + ' dage.';
   else if (!signals.length){
     summary = wPhys == null || wPhysN < MIN_MATCHES
       ? (en ? 'Too few matches in the last ' + pd(span.playDays) + ' for a reading (' + wN + ').' : 'For få kampe de sidste ' + pd(span.playDays) + ' til en aflæsning (' + wN + ').')

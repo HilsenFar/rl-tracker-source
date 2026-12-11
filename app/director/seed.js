@@ -23,6 +23,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const prefetch = require('./prefetch');   // startup bytes read async (22/9, SP-01)
 const M = require('./metrics');
 
 const SCHEMA = 'seed-baseline/1';
@@ -59,7 +60,7 @@ function build(root, log){
   const acc = {};                           // key -> id -> { sum, n }
   for (const f of files){
     let d;
-    try{ d = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); }catch{ continue; }
+    try{ d = JSON.parse(prefetch.readText(path.join(dir, f))); }catch{ continue; }
     if (!d || !Array.isArray(d.players) || d.players.length < 2) continue;
     if (!(d.kickoffs || []).length) continue;                 // samme port som validity(): ingen kickoffs = artefakt
     if (d.abandoned) continue;
@@ -105,15 +106,23 @@ function read(root){
   }catch{ return null; }
 }
 
-/* Læs den gemte standard, eller byg og gem en ny når den mangler/er gammel. */
-function ensure(root, log, store){
+/* Læs den gemte standard, eller byg og gem en ny når den mangler/er gammel.
+ * defer (22/9, audit SP-06): a function that runs a job later. With it, a
+ * standard that is merely OLD is returned at once and rebuilt through defer —
+ * the build reads the whole archive (15 s on a cold drive) and must not sit in
+ * the guest click's request. Only a missing standard is built on the spot. */
+function ensure(root, log, store, defer){
   let s = read(root);
   const stale = !s || !s.builtAt || Date.now() - Date.parse(s.builtAt) > MAX_AGE_MS;
-  if (stale){
-    s = build(root, log);
-    try{ (store && store.writeJSON ? store.writeJSON(seedPath(root), s, 1) : fs.writeFileSync(seedPath(root), JSON.stringify(s, null, 1))); }
+  const save = x => {
+    try{ (store && store.writeJSON ? store.writeJSON(seedPath(root), x, 1) : fs.writeFileSync(seedPath(root), JSON.stringify(x, null, 1))); }
     catch(e){ if (log) log('[seed] kunne ikke gemme: ' + (e.message || e)); }
+  };
+  if (stale && s && typeof defer === 'function'){
+    defer(() => { try{ save(build(root, log)); }catch(e){ if (log) log('[seed] genopbygning fejlede: ' + (e.message || e)); } });
+    return s;
   }
+  if (stale){ s = build(root, log); save(s); }
   return s;
 }
 

@@ -35,7 +35,9 @@ function file(){ return path.join(ROOT, 'reach-state.json'); }
 /* Spilledøgnet starter kl. 06:00 lokal tid: en session der løber til 03:00
  * hører til aftenen før — ellers deles brugerens nætter i to døgn. */
 function dayKey(){
-  const d = new Date(Date.now() - DAY_START_HOUR * 3600e3);
+  const d = new Date();
+  // samme lokale 06:00-regel som weekly.playDay, ogsaa paa sommertids-doegn
+  if (d.getHours() < DAY_START_HOUR) d.setDate(d.getDate() - 1);
   const p = n => String(n).padStart(2, '0');
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
 }

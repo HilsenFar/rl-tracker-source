@@ -13,6 +13,8 @@ const session = require('./session');
 const store = require('./store');
 const focusEngine = require('./focus');
 const voice = require('./voice');
+const prefetch = require('./prefetch');
+const events = require('./events');
 const weekly = require('./weekly');
 const form = require('./form');           // body barometer — local only, see form.js
 const persona = require('./persona');
@@ -35,6 +37,26 @@ function timed(label, fn){
   const t0 = Date.now();
   try{ return fn(); }
   finally{ const ms = Date.now() - t0; if (ms > SLOW_LOG_MS) log('[tid] ' + label + ' tog ' + ms + ' ms'); }
+}
+
+/* Work that can wait for a quiet moment (14/9). server.js hands in
+ * opts.busy = "a match is live". The startup reads of the archive (the form
+ * barometer, the weekly check) ran inside init, synchronously: 9-24 s on a
+ * cold USB drive, and a tracker launched together with the game can meet a
+ * match inside that. whenIdle runs fn after delayMs; while a match is live it
+ * looks again every IDLE_RETRY_MS instead of running. */
+const STARTUP_WORK_MS = 15e3, IDLE_RETRY_MS = 30e3;
+let busy = () => false;
+function isBusy(){ try{ return !!busy(); }catch{ return false; } }
+function whenIdle(delayMs, fn){
+  // unref: deferred housekeeping never keeps a process alive by itself (the
+  // server has its listeners; a test harness should be able to finish)
+  const later = (f, ms) => { const t = setTimeout(f, ms); if (t && t.unref) t.unref(); };
+  const run = () => {
+    if (isBusy()){ later(run, IDLE_RETRY_MS); return; }
+    try{ fn(); }catch(e){ log('[director] udskudt arbejde fejlede: ' + (e.message || e)); }
+  };
+  later(run, delayMs);
 }
 
 /* ---------------- guest mode (19/8-2026) ----------------
@@ -149,13 +171,44 @@ function init(opts){
   // affect the recorder or the nightly report.
   try{ weekly.init({ root: ROOT, log, broadcast: bc }); }
   catch(e){ log('[weekly] init-fejl: ' + (e.message || e)); }
+  // server.js: "a match is live". Startup archive reads and the feedback
+  // uploader wait for it (14/9, whenIdle).
+  if (typeof opts.busy === 'function') busy = opts.busy;
   // Form (23/8): the body barometer. Reads the coachee's own debriefs, writes
   // form-state.json and nothing else; stays off the feedback allow-list.
-  try{ form.init({ root: ROOT, log, reportsDir: () => path.join(dataDir(), 'reports') }); form.update(); }
+  // The first full read waits for a quiet moment (14/9); until then
+  // form.current() serves the state stored in form-state.json.
+  try{ form.init({ root: ROOT, log, reportsDir: () => path.join(dataDir(), 'reports') }); }
   catch(e){ log('[form] init-fejl: ' + (e.message || e)); }
+  /* The archive is read ASYNCHRONOUSLY first (22/9, audit SP-01): on the
+   * exFAT USB drive the synchronous first build took 47 s on the main thread.
+   * prefetch keeps the bytes; the sync readers below find them in memory. */
+  try{
+    prefetch.run([
+      { dir: path.join(ROOT, 'reports'), filter: n => n.endsWith('.json') },
+      { dir: path.join(ROOT, 'matches'), filter: n => n.endsWith('.json') && !n.startsWith('_') }
+    ], { busy: isBusy, log });
+  }catch(e){ log('[prefetch] kunne ikke starte: ' + (e.message || e)); }
+  prefetch.whenDone().then(() => whenIdle(STARTUP_WORK_MS, () => {
+    const f = timed('form.update (opstart)', () => form.update());
+    if (f) bc({ Event: '_form', Data: f });
+    // The weekly check follows as its own job (review 14/9): a match that
+    // started during the read above is only seen once the worker's messages
+    // have been handled, and that happens between timer passes, not inside one.
+    whenIdle(1000, () => {
+      ensureWeekly('ved opstart');
+      try{ timed('events.backfill', backfillEvents); }catch(e){ log('[events] backfill-fejl: ' + (e.message || e)); }
+      try{
+        const c = timed('weekly.current (opstart)', () => weekly.current());   // warms the memo an SSE connect is served from
+        dropWeeklyMemo();
+        if (c) bc({ Event: '_weekly', Data: decorateWeekly(c) });
+      }catch{}
+      noteWarm('weekly');
+    });
+  }));
   // Test-feedback (kun dev/test-builds): tavs medmindre feedback.json findes.
   // Egen try/catch af samme grund som alt andet: recorderen deler proces.
-  try{ require('./feedback').init({ root: ROOT, log }); }
+  try{ require('./feedback').init({ root: ROOT, log, busy: isBusy }); }
   catch(e){ log('[feedback] init-fejl (slået fra): ' + (e.message || e)); }
   try{
     session.init({ root: ROOT, log, broadcast: o => {
@@ -177,8 +230,9 @@ function init(opts){
   }
   catch(e){ log('[session] init-fejl: ' + (e.message || e)); }
   // A week can also close while the game is shut: the tick covers that, but a
-  // restart on Monday morning should not have to wait an hour for it.
-  ensureWeekly('ved opstart');
+  // restart on Monday morning should not have to wait an hour for it. The first
+  // check reads the whole report archive (3-12 s on the USB drive), so it runs
+  // as a quiet-moment job chained after the form read above (14/9).
   // Guest mode persisted by the owner profile: pick it up again, so the board
   // (which remembers its own tracked row) and the coach agree after a restart.
   if (profile.guest && profile.guest.pid && profile.guest.pid !== profile.ownerPid){
@@ -225,7 +279,9 @@ function enterGuest(pid, name){
   // match 1 against what the tracker has measured across everyone in the
   // owner's lobbies, and grows into a normal of his own from there
   try{
-    const sd = timed('seed.ensure', () => seed.ensure(ROOT, log, store));
+    // stale standard (older than a week): used as it is, rebuilt in the next
+    // quiet moment — a full-archive build in this request stalled up to 15 s (SP-06)
+    const sd = timed('seed.ensure', () => seed.ensure(ROOT, log, store, fn => whenIdle(5000, fn)));
     const k = seed.apply(profile, sd);
     if (k) log('[seed] gæsten starter på standarden i ' + k + ' spand(e) — ' + sd.playerMatches + ' spiller-kampe bag den');
   }catch(e){ log('[seed] kunne ikke lægge standarden ind: ' + (e.message || e)); }
@@ -249,6 +305,9 @@ function leaveGuest(){
   try{ session.rehome(ROOT, profile.trackedPid, '/reports/', { seeded: false }); }
   catch(e){ log('[session] hjem-skifte fejlede: ' + (e.message || e)); }
   try{ form.update(); }catch{}
+  // started in guest mode: the startup backfill skipped the owner (infra-05)
+  if (!(profile.eventState && profile.eventState.backfilled))
+    whenIdle(2000, () => { try{ backfillEvents(); }catch(e){ log('[events] backfill-fejl: ' + (e.message || e)); } });
   log('[director] tilbage til ejeren: ' + (profile.trackedName || profile.trackedPid));
 }
 
@@ -299,7 +358,12 @@ const TAPE = [
   { id: 'slow_share',       label: s => 'Tid under ' + (s.evidence.under ?? '?') + unitSuffix('speed_avg', ' '),
                             label_en: s => 'Time below ' + (s.evidence.under ?? '?') + unitSuffix('speed_avg', ' ') },
   { id: 'dist_per_touch',   label: () => 'Kørt distance pr. touch' + unitSuffix('dist_per_touch'),
-                            label_en: () => 'Distance per touch' + unitSuffix('dist_per_touch') }
+                            label_en: () => 'Distance per touch' + unitSuffix('dist_per_touch') },
+  // product-07 (22/9): measured context for the lobby. surface 'main': the
+  // board's debrief panel had ~11 px left with a full tape (measured at
+  // 1080x1920), and its layout is fixed — so the main page carries this row.
+  { id: 'team_touch_share', label: 'Holdets andel af berøringerne', label_en: "Your team's share of touches",
+                            surface: 'main', count: e => [e.ours, e.total] }
 ];
 
 /* " (km/t)" when the unit is settled, "" when it is not — the tape must never
@@ -343,20 +407,34 @@ const EXTRA_LABELS_EN = {
  * 27/7: a card said "Svagest i dag: kickoff-touchkraft — 83 mod normalt 98"
  * while the table showed no such row, so the one number the player was being
  * asked to act on had no receipt. Anything the card names gets a row. */
-const MUTATOR_ROW_ID = 'mutator_unlimited_boost';
-function buildTape(snaps, cited, mutators){
+/* One tape row per mutator the match ran under — 'mutator_unlimited_boost',
+ * 'mutator_ball_max_speed' — and the id is the receipt tapeWithCitations
+ * looks for on a stored card. */
+const mutatorRowId = m => 'mutator_' + m;
+const conditionRowId = c => 'condition_' + c;
+function buildTape(snaps, cited, mutators, conditions){
   const XL = EN() ? EXTRA_LABELS_EN : EXTRA_LABELS;
   const extra = (cited || [])
     .filter(id => id && snaps[id] && XL[id] && !TAPE.some(t => t.id === id))
     .map(id => ({ id, label: XL[id] }));
   const rows = [];
-  // Unlimited boost (6/9): the boost, movement and touch-power rows are absent
-  // for this match (metrics.mutatorsOf), and a table that silently lacks them
-  // would read as "nothing to show". The first row says why — shown, not hidden.
-  if (M.hasMutator(mutators))
-    rows.push({ id: MUTATOR_ROW_ID, label: EN() ? 'Unlimited boost (mutator)' : 'Ubegrænset boost (mutator)',
-                now: EN() ? 'boost/distance/touch power not measured' : 'boost/afstand/slagkraft ikke målt',
+  // A mutator (6/9 boost, 17/9 ball): the rows it invalidates are absent for
+  // this match (metrics.mutatorsOf), and a table that silently lacks them
+  // would read as "nothing to show". The first row(s) say why — shown, not hidden.
+  for (const m of (Array.isArray(mutators) ? mutators : [])){
+    const word = M.mutatorLabel([m], EN());
+    rows.push({ id: mutatorRowId(m), label: word.charAt(0).toUpperCase() + word.slice(1) + ' (mutator)',
+                now: M.mutatorNote([m], EN()).split(' — ')[1] || '',
                 normal: null, baselineN: 0, better: null });
+  }
+  // Uneven teams (22/9, audit engine-03): the same kind of receipt — the
+  // kickoff/touch/boost rows are absent because a side was a player short.
+  for (const c of (Array.isArray(conditions) ? conditions : [])){
+    const word = M.conditionLabel([c], EN());
+    rows.push({ id: conditionRowId(c), label: word.charAt(0).toUpperCase() + word.slice(1),
+                now: M.conditionNote([c], EN()).split(' — ')[1] || '',
+                normal: null, baselineN: 0, better: null });
+  }
   for (const t of TAPE.concat(extra)){
     const s = snaps[t.id];
     if (!s) continue;
@@ -378,6 +456,7 @@ function buildTape(snaps, cited, mutators){
     rows.push({
       id: t.id, label: typeof lbl === 'function' ? lbl(s) : lbl, now, normal,
       baselineN: s.baseline ? s.baseline.n : 0,
+      surface: t.surface || undefined,
       // A third case carries no verdict: direction 0. Time off the ground and
       // speed after conceding are measurements the engine refuses to call good
       // or bad, so the row shows the number and no arrow.
@@ -525,6 +604,9 @@ function migrateBucketProvenance(){
 const SCALED_METRICS = ['speed_avg', 'speed_max', 'distance_per_min', 'dist_per_touch'];
 function dropScaledBaselines(why){
   let n = 0;
+  // the one-line records hold values in the old unit too (review infra-06)
+  for (const l of Object.values((profile.eventState && profile.eventState.lanes) || {}))
+    for (const id of SCALED_METRICS) if (l && l.records) delete l.records[id];
   for (const pl of Object.values(profile.playlists || {})){
     if (!pl || !pl.metrics) continue;
     for (const id of SCALED_METRICS) if (pl.metrics[id]){ delete pl.metrics[id]; n++; }
@@ -841,7 +923,7 @@ function setupCard(digest, fileName){
   const b = M.bucketOf(digest);
   return {
     schema: 'debrief/1', packVersion: PACK_VERSION, at: new Date().toISOString(),
-    match: { file: fileName || null, guid: digest.guid || null,
+    match: { file: fileName || null, guid: digest.guid || null, playedAt: digest.startedAt || null, endedAt: digest.endedAt || null,
              playlist: b.key, playlistSize: b.size, playlistId: b.id, matchKind: b.kind, kindKnown: b.known,
              matchType: b.name, score, result: null,
              myTeam: 0, arena: digest.arena || null, abandoned: !!digest.abandoned },
@@ -932,6 +1014,9 @@ function onDigest(digest, fileName){
   // every boostBound metric absent, so nothing below can fold or rank one;
   // the list is stamped on the card so every surface can SAY so.
   const mutators = M.mutatorsOf(digest, v.me);
+  // a side a player short or up (engine-03): computeMetrics has left the
+  // sizeBound metrics absent the same way; the card says so
+  const conditions = M.conditionsOf(digest, v.me);
   const snaps = M.snapshotAndFold(matchMetrics, pl, { idKnown: bucket.known, kind: bucket.kind });
   // judged against the standard, not a normal of his own (seed.js): the
   // receipt says so on every row, and the sentences are relabelled below
@@ -960,12 +1045,31 @@ function onDigest(digest, fileName){
     : selectLines(snaps, facts);
   applyAdviceSilence(lines, collecting, baselineN);
   if (seeded) relabelLines(lines);
+  // The ONE line (22/9, audit voice-02): a record, a recovery after the rule
+  // flagged it, or the first time a rule fires in a while — or nothing. Only
+  // once the lanes have been rebuilt from the archive (backfillEvents), or a
+  // "best in 30 matches" could be claimed against a history of three.
+  let oneThing = null;
+  // a guest's lanes start empty and fill from his own matches (review engine-10)
+  if (isGuest() && !profile.eventState) profile.eventState = { backfilled: true };
+  if (!collecting && profile.eventState && profile.eventState.backfilled){
+    const evSnaps = Object.values(snaps).map(s => ({ id: s.id, value: s.value, baseline: s.baseline, gated: s.gated }));
+    const fired = lines.problem && lines.problem.ruleId ? { ruleId: lines.problem.ruleId, metricId: lines.problem.metricId } : null;
+    const at = new Date().toISOString();
+    try{
+      const ev = events.detect(profile.eventState, playlist, evSnaps, fired, at, EN());
+      events.update(profile.eventState, playlist, evSnaps, fired, at, ev);
+      if (ev) oneThing = { kind: ev.kind, metricId: ev.metricId, text: ev.text || lines.problem.text, facts: ev.facts };
+    }catch(e){ log('[events] fejl: ' + (e.message || e)); }
+  }
 
   const debrief = {
     schema: 'debrief/1', packVersion: PACK_VERSION, at: new Date().toISOString(),
     // score stays in team order (raw evidence); myTeam lets every surface show
     // it from the player's perspective, so a win never reads as "W 3-4"
-    match: { file: fileName || null, guid: digest.guid || null, playlist, score, result: facts.result,
+    match: { file: fileName || null, guid: digest.guid || null,
+             // when the match was PLAYED (engine-06): `at` is when this card was written
+             playedAt: digest.startedAt || null, endedAt: digest.endedAt || null, playlist, score, result: facts.result,
              myTeam: v.me.team, arena: digest.arena || null, abandoned: !!digest.abandoned,
              // what the game said the match was (17/8): size label, raw id, kind
              // and whether the kind is MEASURED (kindKnown:false = id-less
@@ -974,7 +1078,12 @@ function onDigest(digest, fileName){
              kindKnown: bucket.known, matchType: bucket.name,
              // mutators read off the match (6/9): [] for a normal match, else
              // e.g. ['unlimited_boost'] — the boostBound metrics are absent
-             mutators },
+             mutators, conditions,
+             // the engine's own words for them (22/9, audit BL-15): the page
+             // knew only unlimited boost, so fast-ball and recharge matches got
+             // no tag in the one header that stays up during play. An uneven
+             // roster (engine-03) joins the same note.
+             mutatorLabel: M.matchNote(mutators, conditions, EN()) },
     collecting, baselineN: baselineN + 1,
     // The unit THIS match was measured in, stamped on the debrief. Every stored
     // number in it is in that unit forever, so a later change of setting must
@@ -991,8 +1100,9 @@ function onDigest(digest, fileName){
     // (guest mode): "your normal" reads "the standard" everywhere on this card
     seeded,
     voiced: false,
-    tape: buildTape(snaps, [lines.ros.metricId, lines.problem.metricId], mutators),   // see buildTape()
+    tape: buildTape(snaps, [lines.ros.metricId, lines.problem.metricId], mutators, conditions),   // see buildTape()
     ros: lines.ros, problem: lines.problem, advice: lines.advice,
+    oneThing,                                                     // the card's one line, or null (22/9)
     metrics: Object.values(snaps).map(s => ({                     // full evidence trail ("kvitteringen")
       id: s.id, value: s.value, samples: s.samples,
       baseline: s.baseline, delta: s.delta, evidence: s.evidence
@@ -1012,6 +1122,7 @@ function onDigest(digest, fileName){
   profile.recentDebriefs = profile.recentDebriefs.slice(0, 10);
   timed('saveProfile', saveProfile);
   timed('writeReport', () => writeReport(debrief, fileName));
+  try{ if (weekly.invalidate) weekly.invalidate(); }catch{}   // a connect right after this must not get the old week (14/9)
 
   // feed the session engine — every valid match counts, collecting included
   try{ timed('session.onMatch', () => session.onMatch({ file: fileName || null, digest, debrief })); }
@@ -1019,7 +1130,8 @@ function onDigest(digest, fileName){
   try{ const f = timed('form.update', () => form.update()); if (f) broadcast({ Event: '_form', Data: f }); }catch{}
 
   log('[director] debrief (' + playlist + (facts.result ? ', ' + facts.result : '') + (collecting ? ', indsamler' : '')
-    + (mutators.length ? ', ' + M.mutatorLabel(mutators, false) + ' — boost/afstand/slagkraft ikke målt' : '') + '): ' + lines.problem.text);
+    + (mutators.length ? ', ' + M.mutatorNote(mutators, false) : '')
+    + (conditions.length ? ', ' + M.conditionNote(conditions, false) : '') + '): ' + lines.problem.text);
 
   // M3: the template debrief above is final and already on its way to the
   // board. The voice layer only ever REPLACES it, asynchronously, and only if
@@ -1028,9 +1140,14 @@ function onDigest(digest, fileName){
   // that arrives a second late is still inside the design's 2-5s window.
   // Baseline-collecting matches are skipped — those lines are a status
   // message about data, not coaching, and there is nothing to say better.
-  if (!collecting && voice.ready()){
+  // Only when something happened (22/9, audit voice-02/06): on routine cards
+  // the voice repeated the template 71% of the time, arrived 20-27 s late, and
+  // each call was a chance to override the rotation. A fired rule or an event
+  // is worth the rewrite; a quiet card keeps its template.
+  if (!collecting && voice.ready() && ((lines.problem && lines.problem.ruleId) || oneThing)){
+    const voiceProfile = profile;
     voice.speak(debrief, profile.recentDebriefs.slice(1))
-      .then(v => { if (v) applyVoice(debrief, fileName, v); })
+      .then(v => { if (v) applyVoice(debrief, fileName, v, voiceProfile); })
       .catch(e => log('[voice] uventet fejl (skabelon beholdes): ' + (e && e.message || e)));
   }
   return debrief;
@@ -1050,6 +1167,7 @@ function privateCard(digest, fileName, v, bucket){
   M.configureUnits(profile.speedUnit, profile.speedUnitDetected);
   const matchMetrics = M.computeMetrics(digest, v.me);
   const mutators = M.mutatorsOf(digest, v.me);
+  const conditions = M.conditionsOf(digest, v.me);
   const snaps = {};
   for (const id of Object.keys(matchMetrics)){
     const m = matchMetrics[id];
@@ -1070,12 +1188,14 @@ function privateCard(digest, fileName, v, bucket){
         advice: { text: 'Ranked og casual tæller som før — jeg måler videre i baggrunden.', ruleId: null, source: null } };
   const debrief = {
     schema: 'debrief/1', packVersion: PACK_VERSION, at: new Date().toISOString(),
-    match: { file: fileName || null, guid: digest.guid || null, playlist, score, result,
+    match: { file: fileName || null, guid: digest.guid || null,
+             // when the match was PLAYED (engine-06): `at` is when this card was written
+             playedAt: digest.startedAt || null, endedAt: digest.endedAt || null, playlist, score, result,
              myTeam: v.me.team, arena: digest.arena || null, abandoned: !!digest.abandoned,
              private: true, privateSource: priv.source, matchType,
              playlistId: M.playlistIdOf(digest), playlistSize: bucket.size,
              matchKind: 'private', kindKnown: priv.source === 'playlistId',
-             mutators },
+             mutators, conditions, mutatorLabel: M.matchNote(mutators, conditions, EN()) },
     private: true,
     collecting: false, baselineN,
     speedUnit: M.unitFor('speed_avg') ? M.currentUnit() : null,
@@ -1083,7 +1203,7 @@ function privateCard(digest, fileName, v, bucket){
           shots: v.me.shots, touches: v.me.touches },
     coachee: { pid: profile.trackedPid, name: profile.trackedName || '', guest: isGuest() },
     voiced: false,
-    tape: buildTape(snaps, [], mutators),
+    tape: buildTape(snaps, [], mutators, conditions),
     ros: lines.ros, problem: lines.problem, advice: lines.advice,
     metrics: Object.values(snaps).map(s => ({ id: s.id, value: s.value, samples: s.samples,
                                               baseline: null, delta: null, evidence: s.evidence })),
@@ -1095,6 +1215,7 @@ function privateCard(digest, fileName, v, bucket){
   profile.recentDebriefs = profile.recentDebriefs.slice(0, 10);
   timed('saveProfile', saveProfile);
   timed('writeReport', () => writeReport(debrief, fileName));
+  try{ if (weekly.invalidate) weekly.invalidate(); }catch{}   // a connect right after this must not get the old week (14/9)
   // the session engine keeps the row (it is shown), and keeps it out of the numbers
   try{ timed('session.onMatch', () => session.onMatch({ file: fileName || null, digest, debrief })); }
   catch(e){ log('[session] fejl: ' + (e.message || e)); }
@@ -1117,11 +1238,49 @@ function writeReport(debrief, fileName){
  * profile persists the revision — and re-broadcasting replaces the card on the
  * board rather than adding a second one. Metrics, evidence and baselines are
  * untouched: the voice layer never owns a number. */
-function applyVoice(debrief, fileName, v){
+/* Rebuild the event lanes from the archive once (22/9): records need the
+ * whole history of a playlist, the rule rings the last twenty cards. Owner
+ * only — a guest's lanes start empty and fill from his own matches. Runs in
+ * the quiet startup chain after the prefetch, over the debriefs weekly has
+ * already parsed; a card finished before it lands simply carries no line. */
+function backfillEvents(){
+  if (isGuest() || (profile.eventState && profile.eventState.backfilled)) return;
+  const all = weekly.allDebriefs ? weekly.allDebriefs() : [];
+  const st = {};
+  let n = 0;
+  for (const d of all){
+    if (!d || !d.match || d.setup || d.collecting || d.private || d.match.private || (d.coachee && d.coachee.guest)) continue;
+    const mut = Array.isArray(d.match.mutators) ? d.match.mutators : [];
+    // a card measured in another unit must not seed speed/distance records (infra-06)
+    const otherUnit = d.speedUnit && M.currentUnit() && d.speedUnit !== M.currentUnit();
+    const snaps = (d.metrics || []).filter(m => m && !M.blockedBy(m.id, mut) && !(otherUnit && SCALED_METRICS.includes(m.id)))
+      .map(m => ({ id: m.id, value: m.value, baseline: m.baseline, gated: !m.baseline || m.baseline.n < M.MIN_BASELINE }));
+    const fired = d.problem && d.problem.ruleId ? { ruleId: d.problem.ruleId, metricId: d.problem.metricId } : null;
+    // shown = the line the card WOULD have carried, so the day counter and the
+    // kind rotation are where live play will pick them up
+    const ev = events.detect(st, d.match.playlist, snaps, fired, d.at, EN());
+    events.update(st, d.match.playlist, snaps, fired, d.at, ev);
+    n++;
+  }
+  st.backfilled = true;
+  profile.eventState = st;
+  saveProfile();
+  log('[events] baner genopbygget fra ' + n + ' kort — én-linjen er aktiv');
+}
+
+function applyVoice(debrief, fileName, v, voiceProfile){
+  // A row click can rehome the coach while the request is pending. Bind to
+  // the original profile object: checking only pid would accept owner ->
+  // guest -> owner after the owner profile has been reloaded from disk.
+  // An older match must also never replace the latest card or advance its
+  // advice rotation. Both cases retain the already-saved template debrief.
+  if (profile !== voiceProfile || !profile || profile.recentDebriefs[0] !== debrief) return;
   try{
     debrief.ros = v.ros;
     debrief.problem = v.problem;
     debrief.advice = v.advice;
+    // a 'first' plate IS the problem line — keep it in step with the rewrite
+    if (debrief.oneThing && debrief.oneThing.kind === 'first' && v.problem && v.problem.text) debrief.oneThing.text = v.problem.text;
     if (debrief.seeded) relabelLines(debrief);
     debrief.voiced = true;
     debrief.voice = v.meta;
@@ -1132,13 +1291,9 @@ function applyVoice(debrief, fileName, v){
     // unit it was measured in, and persisted with the voiced lines. (19/8)
     const tape = tapeWithCitations(debrief);
     if (tape) debrief.tape = tape;
-    // the voice may have chosen a different bank entry than the template's
-    // rotation — what was READ is what advances the rotation (19/8)
-    if (v.advice && v.advice.bankId && profile && profile.adviceState){
-      const st = profile.adviceState;
-      if (!st.bank || typeof st.bank !== 'object') st.bank = {};
-      st.bank[v.advice.bankId] = typeof st.n === 'number' ? st.n : 0;
-    }
+    // The advice is the template's own (voice.compose keeps it, 22/9), and
+    // applyAdviceSilence has already charged its bank entry — nothing more
+    // to advance here.
     saveProfile();
     writeReport(debrief, fileName);
     broadcast({ Event: '_director', Data: debrief });
@@ -1157,17 +1312,22 @@ function applyVoice(debrief, fileName, v){
 function tapeWithCitations(d){
   const cited = [d.ros && d.ros.metricId, d.problem && d.problem.metricId].filter(Boolean);
   const mutators = d.match && Array.isArray(d.match.mutators) ? d.match.mutators : [];
-  // a card that knows its mutator but whose stored tape has no row saying so
-  // (written before 6/9) is rebuilt too — the note is a receipt like any other
+  const conditions = d.match && Array.isArray(d.match.conditions) ? d.match.conditions : [];
+  // a card that knows its mutator(s) but whose stored tape has no row saying so
+  // (written before 6/9 — or before 17/9 for the ball) is rebuilt too — the
+  // note is a receipt like any other
   const missing = d.tape && (cited.some(id => !d.tape.some(r => r.id === id))
-    || (M.hasMutator(mutators) && !d.tape.some(r => r.id === MUTATOR_ROW_ID)));
-  if (!((!d.tape || missing) && Array.isArray(d.metrics) && d.metrics.length)) return null;
+    || mutators.some(m => !d.tape.some(r => r.id === mutatorRowId(m)))
+    || conditions.some(c => !d.tape.some(r => r.id === conditionRowId(c))));
+  // a card whose every metric the mutator/roster left unmeasured still gets
+  // its note rows back (engine-03: a recharge round played man-up has none)
+  if (!((!d.tape || missing) && Array.isArray(d.metrics) && (d.metrics.length || mutators.length || conditions.length))) return null;
   const snaps = {};
   for (const m of d.metrics) if (M.DEFS[m.id]) snaps[m.id] = m;
   const now = M.currentUnit();
   try{
     if (d.speedUnit && d.speedUnit !== now) M.configureUnits(d.speedUnit, d.speedUnit);
-    return buildTape(snaps, cited, mutators);
+    return buildTape(snaps, cited, mutators, conditions);
   }catch{ return null; }
   finally{ if (d.speedUnit && d.speedUnit !== now) M.configureUnits(now, now); }
 }
@@ -1188,12 +1348,33 @@ function lastDebrief(){
 
 /* Session-engine passthroughs (server.js only ever talks to the director). */
 function onGameDisconnect(){
-  try{ return session.onGameDisconnect(); }
+  try{
+    const r = session.onGameDisconnect();
+    if (r) dropWeeklyMemo();   // en sessionsrapport landede — ugen kan have flyttet sig
+    return r;
+  }
   catch(e){ log('[session] fejl: ' + (e.message || e)); return null; }
 }
+/* weekly.ensure lists reports/ and took 287-579 ms on the USB drive in idle
+ * hours (audit SP-07), 1,440 times a day — while its answer only changes when
+ * the play-week turns (Monday 06:00) or a report for a past week appears, and
+ * the director already calls it after every session/weekly report. So the
+ * minute tick runs it when the week key moved, plus once an hour as a net. */
+let ensuredWeek = null, ensuredAt = 0;
+const ENSURE_NET_MS = 3600e3;
 function tick(){
-  ensureWeekly();
-  try{ return session.tick(); }
+  // Not while a match is live (14/9): even a warm check lists reports/, which
+  // measured ~300 ms mid-match on the USB drive. The next quiet minute catches up.
+  if (!isBusy()){
+    let wk = null;
+    try{ wk = weekly.currentWeek().key; }catch{}
+    if (wk !== ensuredWeek || Date.now() - ensuredAt > ENSURE_NET_MS) ensureWeekly();
+  }
+  try{
+    const r = session.tick();
+    if (r) dropWeeklyMemo();   // rapport via timeout — samme grund som ovenfor
+    return r;
+  }
   catch(e){ log('[session] fejl: ' + (e.message || e)); return null; }
 }
 function onMatchStart(){
@@ -1233,17 +1414,34 @@ function focus(){
     // Seeded by the focus' own timestamp, so the same focus shows the same
     // quote for as long as it stands, and a new focus may show another.
     const guide = persona.guideFor(f.metricId, f.at || f.metricId);
-    return guide ? Object.assign({}, f, { guide }) : f;
+    // Today's training pack rides on the focus (22/9, audit BL-01). The
+    // board's "TRAIN TODAY" line read live.session.packs, and no _session
+    // payload ever carried packs — plus every MatchCreated cleared
+    // live.session — so the line had never rendered. The focus is replayed on
+    // every connect and stands all evening. Same decoration-on-the-way-out
+    // rule as the guide: the stored focus stays byte-identical.
+    let pack = null;
+    try{
+      const p = (session.latest() || {}).packs;
+      const p0 = Array.isArray(p) && p.length ? p[0] : null;
+      if (p0 && p0.code) pack = { name: p0.name || '', code: p0.code, radar: !!p0.radar };
+    }catch{}
+    const extra = {};
+    if (guide) extra.guide = guide;
+    if (pack) extra.pack = pack;
+    return Object.keys(extra).length ? Object.assign({}, f, extra) : f;
   }catch{ return null; }
 }
 /* A weekly landing can move the card (its focusNext opens the week), so the
  * new focus goes out in the same breath as the weekly — the board would
  * otherwise show last week's evening focus until someone reconnected. */
 function ensureWeekly(where){
+  try{ ensuredWeek = weekly.currentWeek().key; }catch{}
+  ensuredAt = Date.now();
   let r = null;
   if (isGuest()) return null;                      // the week is the owner's; closed when he is back
   try{ r = timed('weekly.ensure', () => weekly.ensure()); }catch(e){ log('[weekly] fejl' + (where ? ' ' + where : '') + ': ' + (e.message || e)); }
-  if (r){ try{ const f = focus(); if (f) broadcast({ Event: '_focus', Data: f }); }catch{} }
+  if (r){ dropWeeklyMemo(); try{ const f = focus(); if (f) broadcast({ Event: '_focus', Data: f }); }catch{} }
   return r;
 }
 /* Live reading of the focus metric on the match in progress (server.js hands
@@ -1266,28 +1464,100 @@ function withRankHistory(w){
   }catch{ return w; }
 }
 
-/* M4 passthroughs. `weeklyCurrent` rebuilds the running week on demand — it is
- * a read over reports/ with a directory-listing cache, so the board may ask as
- * often as it likes. */
+/* M4 passthroughs. `weeklyCurrent` rebuilds the running week on demand — the
+ * board was allowed to ask as often as it liked, men 18/9 målte [feed]-hak-
+ * måleren at 1-2 Hz-polls under kamp blokerede hovedtråden 250-1500 ms pr.
+ * kald (loadReports-skanningen løber FØR weekly's egen memo-nøgle), så feed-
+ * køen tabte portioner og kampfilernes frames/sek faldt til 59-88 mod 120.
+ * Derfor et kort memo over det FÆRDIGT dekorerede svar; under kamp bruges
+ * sidste byggede uge (samme kilde som SSE-replayet). Ryddes når en rapport
+ * lander — tick/onGameDisconnect/ensureWeekly. */
+let weeklyMemo = null, weeklyLatestMemo = null;   // {at, v}
+/* Startup warm-up bookkeeping (22/9): the prefetched bytes are dropped once
+ * both consumers of the cold archive — the weekly chain here and the pitch
+ * warm-up in server.js — have run. prefetch drops them on its own after 10 min. */
+const warmDone = new Set();
+function noteWarm(what){
+  warmDone.add(what);
+  if (warmDone.has('weekly') && warmDone.has('pitch')){
+    const s = prefetch.stats();
+    prefetch.release();
+    log('[prefetch] opvarmning færdig — ' + s.hits + ' læsninger fra hukommelsen, bufferne frigivet');
+  }
+}
+/* A rebuild the request path was not allowed to do, done at the next quiet
+ * moment and pushed to every page (22/9, SP-01/SP-03). */
+let weeklyRebuildPending = false;
+function scheduleWeeklyRebuild(){
+  if (weeklyRebuildPending) return;
+  weeklyRebuildPending = true;
+  prefetch.whenDone().then(() => whenIdle(1000, () => {
+    weeklyRebuildPending = false;
+    try{
+      const c = timed('weekly.current', () => weekly.current());
+      dropWeeklyMemo();
+      if (c) broadcast({ Event: '_weekly', Data: decorateWeekly(c) });
+    }catch(e){ log('[weekly] fejl: ' + (e.message || e)); }
+  }));
+}
+const WEEKLY_MEMO_MS = 5000;
+function dropWeeklyMemo(){ weeklyMemo = null; weeklyLatestMemo = null; }
 function weeklyCurrent(){
   try{
+    const now = Date.now();
+    if (weeklyMemo && now - weeklyMemo.at < WEEKLY_MEMO_MS) return weeklyMemo.v;
+    // Never build on a request path while a match is live or the startup
+    // prefetch is still reading (22/9, audit SP-01/SP-03). The board's boot
+    // fetch used to run the whole cold build (47 s on the USB drive), and a
+    // stale memo after every debrief made a mid-match fetch rebuild the week.
+    // Hand out the last built week (a few minutes stale at most), else nothing
+    // — the page then shows the last closed week — and build when quiet.
+    if (isBusy() || prefetch.running()){
+      const c = weeklyCurrentCached();
+      if (c !== undefined){ weeklyMemo = { at: now, v: c }; return c; }
+      scheduleWeeklyRebuild();
+      const lb = weekly.lastBuilt ? weekly.lastBuilt() : undefined;
+      const v = lb ? decorateWeekly(lb) : null;
+      weeklyMemo = { at: now, v };
+      return v;
+    }
     const cur = timed('weekly.current', () => weekly.current());
-    if (!cur) return null;
-    /* Carry a pointer to the last CLOSED week's report.
-     *
-     * Without it the corner shows the running week — which has no report yet,
-     * so it has no link — and the finished weekly is reachable only by knowing
-     * the filename. The one surface that would have told him it exists is the
-     * one showing something newer. Attached here rather than in server.js so
-     * the SSE replay and /api/weekly cannot disagree, and so it needs no exe. */
-    const last = weekly.latestSummary();
-    if (last && last.url && last.key !== cur.key)
-      return withRankHistory(Object.assign({}, cur, { lastWeekUrl: last.url, lastWeekNo: last.week }));
-    return withRankHistory(cur);
+    /* decorateWeekly: pointer til sidste LUKKEDE uges rapport. Uden den viser
+     * hjørnet den løbende uge — som ingen rapport har endnu, så intet link —
+     * og den færdige weekly kan kun nås ved at kende filnavnet. Lagt her og
+     * ikke i server.js, så SSE-replayet og /api/weekly ikke kan være uenige,
+     * og så det ikke kræver ny exe. */
+    const v = cur ? decorateWeekly(cur) : null;
+    weeklyMemo = { at: now, v };
+    return v;
   }catch(e){ log('[weekly] fejl: ' + (e.message || e)); return null; }
 }
+function decorateWeekly(cur){
+  const last = weekly.latestSummary();
+  if (last && last.url && last.key !== cur.key)
+    return withRankHistory(Object.assign({}, cur, { lastWeekUrl: last.url, lastWeekNo: last.week }));
+  return withRankHistory(cur);
+}
+/* The running week as last built, without building it (14/9): a new SSE
+ * connection must not pay for a rebuild. undefined = nothing built yet,
+ * null = built and empty. The page fetches /api/weekly at boot, which builds. */
+function weeklyCurrentCached(){
+  try{
+    const cur = weekly.currentCached ? weekly.currentCached() : undefined;
+    if (cur === undefined || cur === null) return cur;
+    return decorateWeekly(cur);
+  }catch{ return undefined; }
+}
 function weeklyLatest(){
-  try{ return withRankHistory(weekly.latestSummary()); }catch{ return null; }
+  // 18/9: polles sammen med current, og withRankHistory læser rank-filen fra
+  // disk pr. kald — samme korte memo, ryddet samme steder.
+  try{
+    const now = Date.now();
+    if (weeklyLatestMemo && now - weeklyLatestMemo.at < WEEKLY_MEMO_MS) return weeklyLatestMemo.v;
+    const v = withRankHistory(weekly.latestSummary());
+    weeklyLatestMemo = { at: now, v };
+    return v;
+  }catch{ return null; }
 }
 /* Every fresh rank lookup passes through here so the weekly can draw a curve.
  * Only the tracked player is recorded — opponents' ranks are looked up for the
@@ -1300,9 +1570,12 @@ function onRank(pid, data){
 }
 
 function formCurrent(){ try{ return form.current(); }catch{ return null; } }
-module.exports = { init, onDigest, lastDebrief, prevDebrief, onGameDisconnect, onMatchStart, tick,
+module.exports = { init, onDigest, lastDebrief, prevDebrief, onGameDisconnect, onMatchStart, tick, weeklyCurrentCached,
                    sessionLatest, sessionCurrent, sessionFiles, focus, focusLive, setTracked, getTracked, formCurrent,
                    weeklyCurrent, weeklyLatest, onRank,
                    setUnit, getUnit, setMatchLabel, LABELS,
+                   voiceStatus: () => { try{ return voice.status(); }catch{ return { ready: false }; } },   // 22/9: /api/voice (never the key)
+                   prefetchRunning: () => prefetch.running(), whenPrefetched: () => prefetch.whenDone(),
+                   noteWarm,                     // server.js: 'pitch' when its warm-up has run (22/9)
                    tapeWithCitations,            // pure; exported for director/test
                    PACK_VERSION };

@@ -7,13 +7,45 @@
  */
 'use strict';
 /* Klokkeslæt på hver loglinje (3/9): '[feed] hovedtråden var blokeret' kunne
- * ellers ikke kobles til kampafslutning, feedback-tick eller et API-kald. */
+ * ellers ikke kobles til kampafslutning, feedback-tick eller et API-kald.
+ *
+ * Linjerne må heller ikke selv holde hovedtråden (14/9). Launcheren sender
+ * stdout til data\server.log, og Node skriver stdout til en FIL synkront: hver
+ * linje ventede på disken (USB-drevet), også '[feed]'-linjerne fra tråden. Er
+ * stdout en fil, sendes linjerne til en lille log-tråd, der skriver dem
+ * synkront i samme fil og rækkefølge. Hovedtråden venter ikke, trådpuljen
+ * (feedback's stat'er) kommer ikke imellem, og linjerne når filen, mens
+ * hovedtråden er blokeret og før et hårdt kill (RLTracker.exe stopper serveren
+ * med TerminateProcess). Linjer tråden ikke har kvitteret for, skriver exit-
+ * handleren selv: en linje kan da stå to gange til sidst, men mangler aldrig.
+ * Alt målt 14/9 under cmd.exe-omdirigering. Terminal og pipe (node server.js
+ * i dev) går den gamle vej. */
 const _log = console.log.bind(console);
 function logStamp(){
   const d = new Date(), p = n => String(n).padStart(2, '0');
   return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '.' + String(d.getMilliseconds()).padStart(3, '0');
 }
-console.log = (...a) => _log(logStamp(), ...a);
+let logRaw = null;                   // (text) => void når stdout er en fil, ellers null
+try{
+  const _fs = require('fs');
+  if (_fs.fstatSync(1).isFile()){
+    const { Worker } = require('node:worker_threads');
+    const lw = new Worker("const { parentPort } = require('node:worker_threads'); const fs = require('fs');"
+      + " parentPort.on('message', m => { try{ fs.writeSync(1, m.s); }catch{} parentPort.postMessage(m.id); });", { eval: true });
+    const pend = new Map();           // id -> linje tråden endnu ikke har kvitteret for
+    const syncWrite = s => { try{ _fs.writeSync(1, s); }catch{} };
+    let seq = 0, dead = false;
+    lw.on('message', id => { pend.delete(id); });
+    lw.on('error', () => { dead = true; const rest = [...pend.values()].join(''); pend.clear(); if (rest) syncWrite(rest); });
+    lw.unref();                       // EFTER lytteren: ellers holder log-tråden processen i live (målt)
+    logRaw = s => { if (dead) return syncWrite(s); const id = ++seq; pend.set(id, s); lw.postMessage({ id, s }); };
+    process.on('exit', () => { const rest = [...pend.values()].join(''); if (rest) syncWrite(rest); });
+  }
+}catch{}
+const _format = require('util').format;
+console.log = (...a) => logRaw ? logRaw(logStamp() + ' ' + _format(...a) + '\n') : _log(logStamp(), ...a);
+// samme vej for de andre console-kald, så rækkefølgen i filen holder (review 14/9)
+if (logRaw) console.error = console.warn = console.info = console.log;
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -75,6 +107,9 @@ if (NEW_LAYOUT && !process.env.RL_ROOT){
 }
 const loadDirectorModule = name =>
   require('module').createRequire(path.join(DIR_ROOT, 'x.js'))(path.join(DIR_ROOT, 'director', name));
+/* Kontakt i User-Agent = projektets side, aldrig en privat mailadresse (11/12-2026: den stod her,
+ * og dermed i hver installation og i det offentlige kilde-spejl). Collectoren kraever kun,
+ * at "RLTracker" indgaar (collector.js TRACKER_UA). */
 const UA = 'GitatoRLTracker/1.0 (+https://rltracker.gitato.net/)';
 /* Synkront arbejde over denne grænse logges med navn (3/9): sådan bliver de
  * 3-5 s '[feed] hovedtråden var blokeret' efter en kamp fordelt på det kald
@@ -208,8 +243,11 @@ function noteHeld(held){
   ep.batches++;
   clearTimeout(ep.timer);
   ep.timer = setTimeout(() => {
+    // "spillet mærkede det ikke" (til 14/9) var mere end målingen ved: den viser
+    // kun at socket'en blev tømt. Om spillet selv stod stille, siger linjen
+    // '[feed] spillets strøm stod stille' nedenfor.
     console.log(stamp() + ' [feed] hovedtråden var blokeret i ' + ep.worst + ' ms (' +
-      ep.batches + ' portioner holdt i tråden) — spillet mærkede det ikke');
+      ep.batches + ' portioner holdt i tråden) — tråden læste strømmen imens');
     ep = null;
   }, 300);
 }
@@ -225,17 +263,58 @@ function flush(){
   }
   parentPort.postMessage({ t: 'batch', id, rows: batch });
 }
+/* Spillets strøm som ur (14/9). Under en kamp sender spillet ~120 gange i
+ * sekundet, så et hul mellem to chunks efter et sekund med jævn strøm er et
+ * direkte, tidsstemplet mål for at spillet stod stille — på trackerens eget ur,
+ * uden at Rocket Leagues log skal kalibreres. Et hjerteslag hvert 50. ms i
+ * tråden siger samtidig, om det i stedet var tråden selv der ikke kom til.
+ * Hjerteslaget kører kun mens socket'en er forbundet. Et hul over GAP_MAX_MS er
+ * en menu eller en indlæsning, ikke et hak, og en kamp der slutter nulstiller
+ * målingen, så menu-stilhed før næste kamp aldrig meldes som en frysning. */
+const GAP_MS = 250, GAP_MAX_MS = 15000, STEADY_CHUNKS = 40, BEAT_MS = 50;
+let lastChunk = 0, recent = [], beat = null, beatAt = 0, beatLate = 0;
+function beatStop(){ if (beat){ clearInterval(beat); beat = null; } }
+function beatStart(){
+  beatStop();
+  beatAt = Date.now(); beatLate = 0;
+  beat = setInterval(() => {
+    const now = Date.now(), late = now - beatAt - BEAT_MS;
+    if (late > beatLate) beatLate = late;
+    beatAt = now;
+  }, BEAT_MS);
+}
+function noteChunk(chunk){
+  const now = Date.now();
+  const gap = lastChunk ? now - lastChunk : 0;
+  if (gap > GAP_MS){
+    const steady = recent.filter(t => lastChunk - t <= 1000).length;
+    if (steady >= STEADY_CHUNKS && gap <= GAP_MAX_MS){
+      // Det hjerteslag der ikke er fyret endnu, tæller med: libuv kører I/O-
+      // callbacks før timere, så efter en stall i tråden selv når denne chunk
+      // frem, før det forsinkede slag er målt.
+      const selfLate = Math.max(beatLate, beat ? now - beatAt - BEAT_MS : 0);
+      console.log(stamp() + ' [feed] spillets strøm stod stille i ' + gap + ' ms (trådens egen forsinkelse maks ' + selfLate + ' ms)');
+    }
+    recent = [];
+  }
+  recent.push(now);
+  if (recent.length > 256) recent.splice(0, recent.length - 256);
+  lastChunk = now;
+  beatLate = 0;
+  if (chunk.indexOf('"MatchEnded"') !== -1 || chunk.indexOf('"MatchDestroyed"') !== -1){ recent = []; lastChunk = 0; }
+}
 function connect(){
   if (stopped) return;
   const split = makeSplitter(raw => rows.push(raw));
   sock = net.connect(PORT, HOST);
   sock.setEncoding('utf8');
-  sock.on('connect', () => parentPort.postMessage({ t: 'state', s: 'connected' }));
+  sock.on('connect', () => { beatStart(); parentPort.postMessage({ t: 'state', s: 'connected' }); });
   /* én portion pr. chunk: samme kornstørrelse som splitteren havde i forvejen */
-  sock.on('data', chunk => { split(chunk); flush(); });
+  sock.on('data', chunk => { noteChunk(chunk); split(chunk); flush(); });
   sock.on('error', () => {});
   sock.on('close', () => {
     sock = null;
+    beatStop(); lastChunk = 0; recent = [];   // et spil der lukkes, er ikke et spil der hakker
     if (stopped) return;
     parentPort.postMessage({ t: 'state', s: 'waiting' });
     clearTimeout(retry);
@@ -271,7 +350,18 @@ function makeFeed(host, port){
     state = s;
     for (const w of watchers) try{ w(s); }catch{}
   };
-  const emit = raw => { for (const fn of subs) try{ fn(raw); }catch{} };
+  // A subscriber that throws (the recorder on a frame shape a game patch
+  // changed) used to be swallowed silently — matches could stop being recorded
+  // without a line in the log (audit SP-09). First occurrence per event type,
+  // then every 1000th.
+  const emitErrs = new Map();
+  const emit = raw => {
+    for (const fn of subs) try{ fn(raw); }catch(e){
+      const ev = (String(raw).match(/^\{"Event":"([A-Za-z_]+)"/) || [])[1] || '?';
+      const n = (emitErrs.get(ev) || 0) + 1; emitErrs.set(ev, n);
+      if (n === 1 || n % 1000 === 0) console.log('[feed] fejl i ' + ev + '-behandling (' + n + '×): ' + String(e && e.message || e));
+    }
+  };
 
   /* Reserven: læs i hovedtråden, nøjagtig som før 29/8. Den findes fordi et
    * tavst dødt feed er værre end en frysning — så mister han optagelsen af
@@ -301,9 +391,15 @@ function makeFeed(host, port){
     const { Worker } = require('node:worker_threads');
     worker = new Worker(FEED_WORKER_SRC, {
       eval: true,
+      // Trådens console skal ikke automatisk gennem hovedtrådens stdout (en fil,
+      // skrevet synkront): den går samme ikke-blokerende logvej som resten (14/9)
+      stdout: true, stderr: true,
       workerData: { host, port, reconnectMs: RECONNECT_MS,
                     stallMs: FEED_STALL_MS, backlogWarn: FEED_BACKLOG_WARN }
     });
+    const sink = chunk => { try{ if (logRaw) logRaw(String(chunk)); else process.stdout.write(chunk); }catch{} };
+    worker.stdout.on('data', sink);
+    worker.stderr.on('data', sink);
     mode = 'worker';
     worker.on('message', m => {
       if (!m) return;
@@ -376,9 +472,19 @@ function releaseFeed(host, port){
 /* Every open /api/stream response; lets the server push its own events
  * (Director debriefs) to all connected pages alongside the game bridge. */
 const sseClients = new Set();
+/* A client that stays connected but stops reading (a frozen background tab, a
+ * sleeping LAN board) grew the buffer without bound in the recorder's process
+ * — only UpdateState was ever dropped (audit SP-08). Past SSE_MAX_BUFFER the
+ * connection is closed; the page reconnects and the connect replay restores
+ * debrief, focus and weekly. */
+const SSE_MAX_BUFFER = 4e6;
+function sseWrite(res, line){
+  if (res.writableLength > SSE_MAX_BUFFER){ try{ res.destroy(); }catch{} sseClients.delete(res); return; }
+  try{ res.write(line); }catch{}
+}
 function broadcastSSE(obj){
   const line = 'data: ' + JSON.stringify(obj) + '\n\n';
-  for (const res of sseClients){ try{ res.write(line); }catch{} }
+  for (const res of sseClients) sseWrite(res, line);
 }
 
 /* The page's default host is "localhost" while the recorder dials 127.0.0.1.
@@ -408,13 +514,22 @@ function handleStream(url, req, res){
       // bound (3/9): UpdateState comes ~10/s and the next one supersedes this
       // one, so it is the one message that may be dropped under backpressure
       if (res.writableLength > 1e6 && s.startsWith('{"Event":"UpdateState"')) return;
-      res.write('data: ' + s + '\n\n');
+      sseWrite(res, 'data: ' + s + '\n\n');
     }catch{}
   };
   sseClients.add(res);
+  // registered BEFORE the replay below (22/9, SP-08): a throw there used to
+  // leave res in sseClients forever, with no ping and no cleanup
+  let closed = false, ping = null, usTimer = null, off = null;
+  req.on('close', () => {
+    closed = true;
+    sseClients.delete(res);
+    clearInterval(ping); clearTimeout(usTimer);
+    if (off){ off(); releaseFeed(host, port); }
+  });
   // a board that (re)opens right after a match still gets the latest debrief,
   // and right after a session still gets that session's report
-  if (director){
+  try{ if (director){
     const d = director.lastDebrief();
     // Was 10 minutes, which quietly meant a board opened later in the evening
     // showed an empty debrief card even though the debrief existed. The card
@@ -439,18 +554,23 @@ function handleStream(url, req, res){
     // last closed week's report — a Monday board should not be empty just
     // because the new week has no matches in it yet.
     if (director.weeklyCurrent){
-      const wCur = director.weeklyCurrent();
-      const w = wCur && wCur.totals.matches ? wCur : (director.weeklyLatest && director.weeklyLatest());
-      if (w) send({ Event: '_weekly', Data: w });
+      // Kun den allerede byggede uge (14/9): at bygge den her kostede 270-940 ms
+      // synkront pr. ny forbindelse, én gang midt i en kamp-indlæsning. Findes
+      // den ikke endnu, sendes intet, og sidens eget /api/weekly-kald bygger den.
+      const wCur = director.weeklyCurrentCached ? director.weeklyCurrentCached() : director.weeklyCurrent();
+      if (wCur !== undefined){
+        const w = wCur && wCur.totals.matches ? wCur : (director.weeklyLatest && director.weeklyLatest());
+        if (w) send({ Event: '_weekly', Data: w });
+      }
     }
-  }
+  } }catch(e){ console.log('[sse] connect-replay fejlede (strømmen fortsætter): ' + String(e && e.message || e)); }
 
-  let closed = false;
-  const ping = setInterval(() => { try{ res.write(': ping\n\n'); }catch{} }, 15000);
+  if (closed) return;
+  ping = setInterval(() => sseWrite(res, ': ping\n\n'), 15000);
 
   // The game can emit 60-120 UpdateState/s; forward at most ~10/s (latest wins).
   // Discrete events (goals etc.) pass through immediately.
-  let pendingUS = null, usTimer = null;
+  let pendingUS = null;
   const forward = raw => {
     if (raw.startsWith('{"Event":"UpdateState"')){
       pendingUS = raw;
@@ -471,15 +591,7 @@ function handleStream(url, req, res){
   // a page opened mid-match must not be told "connecting" when it is already live
   const feed = getFeed(host, port);
   send({ Event: '_bridge', Data: { state: feed.state, host, port } });
-  const off = feed.add(forward, state => send({ Event: '_bridge', Data: { state } }));
-
-  req.on('close', () => {
-    closed = true;
-    sseClients.delete(res);
-    clearInterval(ping); clearTimeout(usTimer);
-    off();
-    releaseFeed(host, port);
-  });
+  off = feed.add(forward, state => send({ Event: '_bridge', Data: { state } }));
 }
 
 /* ---------------- rank emblems (RocketStats .tga -> .png) ----------------
@@ -630,7 +742,52 @@ rankState.players = Object.assign(Object.create(null), rankState.players || {});
 rankState.names = Object.assign(Object.create(null), rankState.names || {});   // pid -> last display name seen in the feed
 let rankPausedUntil = 0;
 function rankToday(){ return new Date().toISOString().slice(0, 10); }
-function rankSave(){ try{ writeJSONAtomic(RANK_STATE_FILE, rankState); }catch{} }
+/* rank-cache.json is ~440 KB and was written SYNCHRONOUSLY on every roster
+ * lookup and self-lookup — several times at each match start, from board and
+ * overlay both. On the exFAT USB drive those writes were the 270-640 ms
+ * main-thread blocks the feed log showed 1-4 s after every kickoff on 20/9
+ * (audit SP-02). Now a coalescing async writer: at most one write per 30 s,
+ * written at once (still async) when the quota count or the key changed, and a
+ * synchronous flush only at process exit. A hard kill can lose <= 30 s of
+ * relay answers — free to fetch again — never the quota count. */
+let rankDirty = false, rankWriting = false, rankTimer = null, rankFailAt = 0;
+// the key enters the signature as a short one-way fingerprint, so swapping one
+// key for another is flushed at once too (review infra-04)
+const rankKeyTag = () => rankState.key ? require('crypto').createHash('sha256').update(String(rankState.key)).digest('hex').slice(0, 8) : '';
+const rankQuotaSig = () => [rankState.day, rankState.used, rankState.remaining, rankKeyTag()].join('|');
+let rankLastSig = rankQuotaSig();
+function rankSave(){
+  rankDirty = true;
+  // after a failed write, wait for the 30 s timer instead of retrying at once —
+  // a full drive or a vanished data folder must not spin the main thread (infra-02)
+  if (rankQuotaSig() !== rankLastSig && Date.now() - rankFailAt > 30e3) return void rankFlushAsync();
+  if (!rankTimer){
+    rankTimer = setTimeout(() => { rankTimer = null; rankFlushAsync(); }, 30e3);
+    if (rankTimer.unref) rankTimer.unref();
+  }
+}
+async function rankFlushAsync(){
+  if (rankWriting || !rankDirty) return;             // a running write re-checks when it lands
+  rankWriting = true; rankDirty = false;
+  const sig = rankQuotaSig();
+  try{
+    const tmp = RANK_STATE_FILE + '.' + process.pid + '.tmp';
+    await fs.promises.writeFile(tmp, JSON.stringify(rankState));
+    await fs.promises.rename(tmp, RANK_STATE_FILE);
+    rankLastSig = sig;
+    rankFailAt = 0;
+  }catch(e){
+    rankDirty = true;
+    if (!rankFailAt) console.log('[rank] rank-cache.json kunne ikke skrives (prøver igen om 30 s): ' + String(e && e.message || e));
+    rankFailAt = Date.now();
+  }
+  finally{ rankWriting = false; }
+  if (rankDirty) rankSave();
+}
+process.on('exit', () => {
+  if (!rankDirty && !rankTimer && !rankWriting) return;
+  try{ writeJSONAtomic(RANK_STATE_FILE, rankState); }catch{}
+});
 /* The provider's own remaining count is the truth. RANK_DAILY_LIMIT is merely
  * what WE believe the plan to be — and this machine still carries a
  * RANK_DAILY_LIMIT=950 from the cancelled 1000/day plan, which must not be able
@@ -683,6 +840,10 @@ const RANK_GAP = 1600, RANK_RETRY_TTL = 90e3;
 
 function throttledFetchRank(pid, name, key){
   const run = async () => {
+    /* The quota is checked again at call time: askers that queued before a
+     * 429 or before the last lookup was spent must not call after it (28/10:
+     * nine 429s in a row, each one queued while there was still quota). */
+    if (rankQuota().exhausted) return { data: null, status: 0, retryable: true, skipped: true, remaining: null };
     const wait = Math.max(0, rankLastCall + RANK_GAP - Date.now());
     if (wait) await new Promise(r => setTimeout(r, wait));
     rankLastCall = Date.now();
@@ -693,12 +854,38 @@ function throttledFetchRank(pid, name, key){
   return p;
 }
 
+/* Board, overlay and setup ask for the same roster at the same moment, and
+ * each used to queue its own upstream call: 28/10 the same unknown guest was
+ * asked about six times in a row — six 404s, six of the day's ten lookups.
+ * One call per identity is in flight; a second asker shares its answer and
+ * spends nothing. */
+const rankInflight = new Map();
+function fetchRankOnce(pid, name, key, ident){
+  const live = rankInflight.get(ident);
+  if (live) return live.then(r => Object.assign({}, r, { shared: true }));
+  const p = throttledFetchRank(pid, name, key).finally(() => rankInflight.delete(ident));
+  rankInflight.set(ident, p);
+  return p;
+}
+
+/* How long to stay quiet about a player the provider gave no rank for. */
+function rankMissTtl(r){
+  if (r.skipped) return RANK_NEG_TTL;                        // never asked: quota gone or paused
+  if (r.status === 429 || r.status === 403) return 60e3;
+  if (r.status === 404) return RANK_MISS_TTL;                // provider has never seen this player
+  return r.retryable ? RANK_RETRY_TTL : RANK_NEG_TTL;
+}
+
 function isLocalReq(req){
   const a = (req.socket && req.socket.remoteAddress) || '';
   return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
 }
 // Platform|id|n — the shape the feed gives PrimaryId (and the demo rows mimic)
 const PID_RX = /^[A-Za-z0-9]+\|[^|]{1,64}\|\d+$/;
+/* A split-screen guest rides on its host's id with a non-zero n (PS4|<host>|1,
+ * "Gast1" 28/10). It has no rank of its own anywhere: PsyNet rejects it and the
+ * provider 404s on the guest's name. Never asked about, by either source. */
+const isGuestPid = pid => !/\|0$/.test(pid);
 
 async function playerRanks(url, req){
   const sent = req.headers['x-rank-key'];
@@ -737,6 +924,7 @@ async function playerRanks(url, req){
   if (psyLive){
     const isBackend = c => c && (c.source === 'psynet' || c.source === 'relay');
     const need = ids.filter(pid => {
+      if (isGuestPid(pid)) return false;
       const c = rankState.players[pid];
       return !(isBackend(c) && Date.now() - c.t < (c.data ? RANK_PSY_TTL : RANK_NEG_TTL));
     });
@@ -760,6 +948,7 @@ async function playerRanks(url, req){
     // mock is checked BEFORE the cache: a real negative cache entry used to
     // leak into demo mode and show empty rank badges
     if (mock){ out[pid] = mockRank(pid); continue; }   // never touches disk state or quota
+    if (isGuestPid(pid)){ out[pid] = null; continue; }
     const name = sentNames[i] || rankNameOf(pid);
     if (name && rankState.names[pid] !== name){ rankState.names[pid] = name; rankNamesDirty = true; }
     const t = rankapi && rankapi.target(pid, name);
@@ -780,24 +969,24 @@ async function playerRanks(url, req){
       continue;
     }
     if (key && !q.exhausted){
-      const r = await throttledFetchRank(pid, name, key);
+      const r = await fetchRankOnce(pid, name, key, t.ident);
       data = r.data;
       /* Every upstream call costs the same at the provider whether it comes
        * back with a rank or with "player not found", so count attempts — and
        * let the response's own remaining overwrite the count whenever it is
        * there, since that survives restarts, the RapidAPI web console and any
-       * other machine sharing this key. */
-      rankState.used++;
-      if (Number.isFinite(r.remaining)) rankState.remaining = r.remaining;
-      dirty = true;
+       * other machine sharing this key. A shared answer or a skipped call
+       * spent nothing and is not counted. */
+      if (!r.shared && !r.skipped){
+        rankState.used++;
+        if (Number.isFinite(r.remaining)) rankState.remaining = r.remaining;
+        dirty = true;
+        if (!data && r.status === 429){ rankPausedUntil = Date.now() + 3600e3; console.log('[rankapi] kvote/rate ramt — pauser opslag 1 time'); }
+        else if (!data && r.status === 403){ rankPausedUntil = Date.now() + 3600e3; console.log('[rankapi] 403 — nøglen har ikke abonnement på denne API; pauser opslag 1 time'); }
+      }
       /* A hit needs no ttl — data present means RANK_TTL. Everything else is a
        * decision about how long to stay quiet about this player. */
-      if (!data){
-        if (r.status === 429){ rankPausedUntil = Date.now() + 3600e3; ttl = 60e3; console.log('[rankapi] kvote/rate ramt — pauser opslag 1 time'); }
-        else if (r.status === 403){ rankPausedUntil = Date.now() + 3600e3; ttl = 60e3; console.log('[rankapi] 403 — nøglen har ikke abonnement på denne API; pauser opslag 1 time'); }
-        else if (r.status === 404) ttl = RANK_MISS_TTL;   // provider has never seen this player
-        else ttl = r.retryable ? RANK_RETRY_TTL : RANK_NEG_TTL;
-      }
+      if (!data) ttl = rankMissTtl(r);
     }
     rankState.players[pid] = { t: Date.now(), ttl, data, ident: t.ident };
     if (data) dirty = true;
@@ -839,7 +1028,7 @@ const STATS_PORT = Number(process.env.STATS_PORT) || 49123;
  * begge med luft, og overskridelse tælles i hitEventsDropped — aldrig tavst. */
 const HIT_EVENTS_MAX = 6000;
 const MATCH_DIR = path.join(ROOT, 'matches');
-const ADAPTER_VERSION = '1.5.0';   // 1.1.0 digest envelope · 1.2.0 movement + per-second curve (M4b) · 1.3.0 hitEvents (per-hit tidsakse) · 1.4.0 playlistId (rå Game.PlaylistId) · 1.5.0 goals[].w + impactX/impactZ (additive, RADAR-DESIGN §8)
+const ADAPTER_VERSION = '1.6.0';   // 1.1.0 digest envelope · 1.2.0 movement + per-second curve (M4b) · 1.3.0 hitEvents (per-hit tidsakse) · 1.4.0 playlistId (rå Game.PlaylistId) · 1.5.0 goals[].w + impactX/impactZ (additive, RADAR-DESIGN §8) · 1.6.0 liveAt + hovedet foer foerste kickoff droppet + roster-sekunder (audit engine-01/03)
 
 /* RL Director (M1): deterministic debrief engine, loaded from disk so it also
  * works inside the SEA exe (whose builtin require can't load local files). */
@@ -848,7 +1037,10 @@ try{
   // broadcastSSE is declared earlier in this file, so the session engine can
   // push its after-session report to every connected board.
   director = loadDirectorModule('director.js')
-    .init({ root: ROOT, log: m => console.log(m), broadcast: o => broadcastSSE(o) });
+    .init({ root: ROOT, log: m => console.log(m), broadcast: o => broadcastSSE(o),
+            // "en kamp kører" (14/9): arkiv-arbejde der kan vente, venter til menuen.
+            // `rec` erklæres længere nede og læses først fra timere; try/catch alligevel.
+            busy: () => { try{ return !!rec.m; }catch{ return false; } } });
   console.log('[director] klar (pack ' + director.PACK_VERSION + ')');
 }catch(e){ console.log('[director] ikke indlæst — debriefs slået fra:', String(e.message || e)); }
 
@@ -908,7 +1100,7 @@ try{
  * besked på boardet, aldrig selv-opdatering. Anonymt kald; slås fra med
  * "updateCheck": false i director-ai.json eller UPDATE_CHECK=0.
  * Logik: director/update-check.js. */
-const APP_VERSION = '2026.09.10';
+const APP_VERSION = '2026.12.11';
 let updateCheck = null;
 try{
   let updOff = process.env.UPDATE_CHECK === '0';
@@ -1049,12 +1241,16 @@ function recNewMatch(guid){
     passes: {},                                // name -> count; his touch then a team-mate's, nobody in between
     movement: {},                              // name -> time-weighted movement totals (M4b, own team only)
     timeline: {},                              // name -> per-second curve; compacted to arrays at write
-    movementGaps: 0                            // frames whose gap was too long to be play; diagnostics only
+    movementGaps: 0,                           // frames whose gap was too long to be play; diagnostics only
+    // live seconds with the tracked player's side a player short / up (1.6.0,
+    // audit engine-03) — metrics.conditionsOf reads the share, not the final roster
+    roster: { sec: 0, shortSec: 0, upSec: 0 }
   };
   rec.clock = null; rec.overtime = false; rec.awaitKickoff = false; rec.lastHit = null;
   rec.mStartMs = Date.now();                   // vægur-basis for hitEvents.w — kampuret står stille i træning
   rec.mv = { team: null, clock: null, segClock: null, clockAt: 0, lastAt: 0,
-             pending: [], p: new Map(), seg: new Map(), resync: true };
+             pending: [], p: new Map(), seg: new Map(), resync: true,
+             segRoster: { sec: 0, short: 0, up: 0 } };
 }
 
 /* ---------------- movement sampling (M4b) ----------------
@@ -1096,6 +1292,7 @@ const MOVE_BIN_W     = 2.5;    // speed-histogram bin width, in whatever unit th
 const MOVE_BINS      = 41;     // 0..100 plus one overflow bin — covers km/h and mph outright
 const MOVE_TL_MAX    = 1500;   // per-second curve cap per player (25 min of clock) — OT is not unbounded
 const MOVE_BOOST_W   = 5;      // boost histogram bin width (boost is 0-100)
+const MOVE_HEAD_JUMP = 30;     // the clock jumping UP by this much = into the match (same line as metrics.HEAD_JUMP_MIN)
 const MOVE_BOOST_BINS = 20;
 
 function mvNew(){
@@ -1134,6 +1331,30 @@ function mvBook(m, mv){
       tl.push({ t: mv.segClock, sec: s.sec, spd: s.spdInt, bst: s.boostInt, air: s.airSec });
   }
   mv.seg = new Map();
+  const r = mv.segRoster;
+  if (r.sec > 0){ m.roster.sec += r.sec; m.roster.shortSec += r.short; m.roster.upSec += r.up; }
+  mv.segRoster = { sec: 0, short: 0, up: 0 };
+}
+
+/* The head before the first kickoff (22/9-2026, audit engine-01). An
+ * automatic tournament runs its clock BEFORE the match — a countdown 150 -> 1
+ * with the cars parked — and a ranked record often opens on a second of the
+ * previous match's clock (115). Every such second was booked as play: 120 of
+ * 529 archived curves had >= 10 s of it, and it pulled boost, speed and
+ * touches per minute off in exactly the tournaments the owner counts with
+ * ranked. The clock gives it away: it JUMPS UP into the match (1 -> 300),
+ * which regulation (counting down) and overtime (up one second at a time)
+ * never do. So on the first such jump everything booked is thrown away, and
+ * liveAt marks where the match began. metrics.js takes the same head out of
+ * older digests from their per-second curve. */
+function mvDropHead(m, mv, now){
+  let head = 0;
+  for (const name of Object.keys(m.timeline)) head = Math.max(head, m.timeline[name].length);
+  m.movement = {}; m.timeline = {};
+  m.roster = { sec: 0, shortSec: 0, upSec: 0 };
+  mv.seg = new Map(); mv.segRoster = { sec: 0, short: 0, up: 0 }; mv.pending = [];
+  m.liveAt = new Date(now).toISOString();
+  m.headSec = head;                            // clock ticks dropped — diagnostics only
 }
 
 function recMovement(d, m, now){
@@ -1142,7 +1363,9 @@ function recMovement(d, m, now){
   const clk = d.Game.TimeSeconds;
 
   if (clk !== mv.clock){                       // the clock moved: the segment just closed was live play
-    if (mv.clock !== null) mvBook(m, mv);
+    if (!m.liveAt && typeof clk === 'number' && typeof mv.clock === 'number' && clk - mv.clock >= MOVE_HEAD_JUMP)
+      mvDropHead(m, mv, now);                  // ...unless it was the head: the clock jumped UP into the match
+    else if (mv.clock !== null) mvBook(m, mv);
     mv.clock = clk; mv.clockAt = now; mv.segClock = clk;
   }
   if (mv.team === null){
@@ -1168,6 +1391,7 @@ function recMovement(d, m, now){
   const moving = !stalled || d.Players.some(p => p && p.TeamNum === mv.team && typeof p.Speed === 'number');
   if (d.Game.bReplay || !moving){
     if (mv.seg.size) mv.seg = new Map();
+    mv.segRoster = { sec: 0, short: 0, up: 0 };
     mv.lastAt = now; mv.resync = true;         // state is stale; do not read a jump across the gap
     return;
   }
@@ -1178,6 +1402,19 @@ function recMovement(d, m, now){
   if (dtMs > MOVE_DT_CAP_MS){ m.movementGaps = (m.movementGaps || 0) + 1; dtMs = MOVE_DT_CAP_MS; }
   const dt = dtMs / 1000;
   const resync = mv.resync; mv.resync = false;
+
+  // Team sizes this frame, from the tracked player's side (engine-03): a
+  // leaver shows as a side a player short for the rest of the match.
+  {
+    const n = [0, 0];
+    for (const p of d.Players) if (p && (p.TeamNum === 0 || p.TeamNum === 1)) n[p.TeamNum]++;
+    const mine = n[mv.team], theirs = n[1 - mv.team];
+    if (mv.team === 0 || mv.team === 1){
+      const r = mv.segRoster;
+      r.sec += dt;
+      if (mine < theirs) r.short += dt; else if (mine > theirs) r.up += dt;
+    }
+  }
 
   for (const p of d.Players){
     if (!p || !p.Name || p.TeamNum !== mv.team) continue;
@@ -1272,6 +1509,10 @@ function mvCompact(m){
     }
     if (t.length) m.timeline[name] = { t, spd, bst, air };
     else delete m.timeline[name];
+  }
+  if (m.roster){
+    if (m.roster.sec > 0) m.roster = { sec: r(m.roster.sec, 1), shortSec: r(m.roster.shortSec, 1), upSec: r(m.roster.upSec, 1) };
+    else delete m.roster;
   }
 }
 function recWrite(){
@@ -1500,6 +1741,21 @@ setInterval(() => {
   broadcastSSE({ Event: '_focusLive', Data: fl });
 }, FOCUS_TICK_MS);
 
+/* Banekortets arkiv varmes op i et roligt øjeblik (14/9). Første /api/pitch
+ * efter en genstart læste alle kampfiler synkront (740 filer, 15 MB: 24 s kold
+ * på USB-drevet), og siderne spørger hvert 5. minut — også midt i en kamp. Nu
+ * sker den første læsning 20 s efter start og aldrig mens en kamp kører. */
+function warmPitch(){
+  if (!pitch) return;
+  if (rec.m){ setTimeout(warmPitch, 30e3); return; }
+  // the digests are read asynchronously first (director prefetch, 22/9)
+  if (director && director.prefetchRunning && director.prefetchRunning()){ setTimeout(warmPitch, 5e3); return; }
+  try{ timed('pitch.warm', () => { pitchAggregate(); pitchWithRadar('week'); }); }
+  catch(e){ console.log('[pitch] opvarmning fejlede:', String(e.message || e)); }
+  try{ if (director && director.noteWarm) director.noteWarm('pitch'); }catch{}
+}
+setTimeout(warmPitch, 20e3);
+
 /* ---------------- http server ---------------- */
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 
@@ -1638,9 +1894,27 @@ function readOverlayStatus(text, now){
   return { fullscreen: j.fullscreen === true, game: j.game === true, shown: j.shown === true,
            version: typeof j.version === 'string' ? j.version.slice(0, 32) : null, age };
 }
+/* Polled every 5 s by the page and the board, mid-match too: a synchronous
+ * read on the USB drive had a 300-600 ms tail (audit SP-07). The last text is
+ * kept in memory and refreshed asynchronously at most every 2 s, so the verdict
+ * is as fresh as the host's own 10-second pulse needs. */
+const ovStat = { text: null, readAt: 0, pending: false };
 function overlayStatus(){
-  try{ return readOverlayStatus(fs.readFileSync(path.join(ROOT, OVERLAY_STATUS_FILE), 'utf8'), Date.now()); }
-  catch{ return null; }
+  if (!ovStat.pending && Date.now() - ovStat.readAt > 2000){
+    ovStat.pending = true;
+    fs.promises.readFile(path.join(ROOT, OVERLAY_STATUS_FILE), 'utf8')
+      .then(t => { ovStat.text = t; }, () => { ovStat.text = null; })
+      .finally(() => { ovStat.readAt = Date.now(); ovStat.pending = false; });
+  }
+  return readOverlayStatus(ovStat.text, Date.now());
+}
+/* Where the overlay host is does not change while the server runs; looked up
+ * once a minute instead of an existsSync per 5-second poll (SP-07). */
+let ovLauncher = { at: 0, v: null };
+function overlayLauncher(){
+  if (Date.now() - ovLauncher.at > 60e3)
+    ovLauncher = { at: Date.now(), v: findOverlayLauncher(process.platform, process.env, process.platform === 'win32' ? BASE : ROOT, fs.existsSync) };
+  return ovLauncher.v;
 }
 /* Start vaerten loesrevet fra serveren (detached + unref: overlayet skal overleve,
  * at serveren genstartes). 'error' SKAL lyttes paa: en ENOENT fra spawn kommer
@@ -1707,9 +1981,9 @@ function pitchOwner(){
   const tr = director && director.getTracked ? (director.getTracked() || {}) : {};
   return { pid: tr.ownerPid || tr.trackedPid || tr.pid || '', name: tr.ownerName || tr.trackedName || tr.name || '' };
 }
-function pitchAggregate(){
+function pitchAggregate(files){
   if (!pitch) throw new Error('banekortet er ikke indlaest (director/pitch.js)');
-  return pitch.aggregate(path.join(ROOT, 'matches'), pitchOwner());
+  return pitch.aggregate(path.join(ROOT, 'matches'), pitchOwner(), files);
 }
 
 /* ---------- Baneradarens zoner paa /api/pitch (7/9, RADAR-DESIGN.md §3/§6) ----
@@ -1863,14 +2137,16 @@ function pitchWindowFiles(win, files, wk, playDay, sessionInfo){
  * window.kind 'all' — siden maerker det og gaetter aldrig et vindue. */
 function pitchWithRadar(win){
   win = pitchWindowOf(win);
-  const agg = pitchAggregate();           // hele arkivet: langtid til radaren, fallback for tegningen
+  // one listing of matches/ per request (SP-07: it listed twice, each a sync readdir on the USB drive)
+  const listed = pitch && pitch.listFiles ? pitch.listFiles(path.join(ROOT, 'matches')) : undefined;
+  const agg = pitchAggregate(listed);     // hele arkivet: langtid til radaren, fallback for tegningen
   let draw = agg, block = null;
   const info = { kind: 'all', key: null, from: null, to: null, files: agg.matches, session: null };
   try{
     if (!pitch.contributionsFor || !pitch.foldEntries || !pitch.fold) throw new Error('pitch.js uden contributionsFor/foldEntries/fold');
     const owner = pitchOwner();
     const dir = path.join(ROOT, 'matches');
-    const files = pitch.listFiles(dir);
+    const files = listed || pitch.listFiles(dir);
     if (win === 'session'){
       const sf = director && director.sessionFiles ? director.sessionFiles() : null;
       const sel = pitchWindowFiles('session', files, null, null, sf);
@@ -1960,6 +2236,15 @@ const server = http.createServer(async (req, res) => {
   let url;
   try{ url = new URL(req.url, 'http://x'); }
   catch{ res.writeHead(400); return res.end(); }
+  // DNS rebinding: a foreign name resolving to 127.0.0.1 carries its own Host
+  // (and Origin), so sameOrigin() alone lets it through. Loopback-only servers
+  // answer loopback names only; an empty Host (HTTP/1.0, scripts) passes.
+  if (!LAN_OPEN){
+    const hh = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+    if (hh && !['localhost', '127.0.0.1', '[::1]'].includes(hh)){
+      res.writeHead(421, { 'Content-Type': 'text/plain' }); return res.end('misdirected');
+    }
+  }
   if (req.method === 'POST' && !sameOrigin(req)) return sendJSON(res, 403, { ok: false, reason: 'cross-site POST afvist' });
   if (url.pathname === '/api/stream') return handleStream(url, req, res);
   const rankImg = url.pathname.match(/^\/api\/rankimg\/([A-Za-z_]{1,40})\.png$/);
@@ -2019,6 +2304,15 @@ const server = http.createServer(async (req, res) => {
      * beroeringer med x (gemt fra 26/8) returneres som praecise prikker.
      * Alt normaliseres saa ejerens eget maal ligger i minus-enden. */
     if (url.pathname === '/api/pitch'){
+      // the page asks at boot, while the startup prefetch is still reading the
+      // archive: wait for it (the event loop stays free) instead of building
+      // the radar from a cold drive on the main thread (22/9, measured 2,97 s)
+      // ...but never for long: the prefetch pauses while a match is live, and a
+      // held request piles up against the browser's per-host limit (infra-03)
+      if (director && director.prefetchRunning && director.prefetchRunning()){
+        await Promise.race([director.whenPrefetched(), new Promise(r => setTimeout(r, 10e3))]);
+        if (director.prefetchRunning()){ res.setHeader('Retry-After', '30'); return sendJSON(res, 503, { ok: false, reason: 'arkivet læses stadig' }); }
+      }
       const win = pitchWindowOf(url.searchParams.get('window') || 'week');
       return sendJSON(res, 200, timed('pitch:' + win, () => pitchWithRadar(win)));
     }
@@ -2038,6 +2332,34 @@ const server = http.createServer(async (req, res) => {
      * the server is loopback-only, but any page in the user's browser can
      * reach loopback — a GET with parameters could be fired from an <img>.
      * The POST is guarded by sameOrigin() + requireJson() at the top. */
+    /* The voice's state, never the key (22/9, audit voice-10): a dead key or a
+     * retired model used to leave every card on the template with no trace
+     * outside server.log. */
+    if (url.pathname === '/api/voice'){
+      if (req.method !== 'GET'){ res.writeHead(405); return res.end(); }
+      return sendJSON(res, 200, director && director.voiceStatus ? director.voiceStatus() : { ready: false });
+    }
+    /* The stored RapidAPI key (22/9, audit UI-04): Setup said the key lived
+     * "only in this browser", but the server remembers it in rank-cache.json
+     * and falls back to it — and clearing the field never removed it. GET says
+     * whether a key is stored (never the key); POST {key:""} clears it. Loopback
+     * only, like every key write, so a LAN board can neither wipe nor swap it. */
+    if (url.pathname === '/api/rankkey'){
+      if (req.method === 'GET') return sendJSON(res, 200, { hasKey: !!rankState.key });
+      if (req.method === 'POST'){
+        if (!isLocalReq(req)) return sendJSON(res, 403, { ok: false, reason: 'kun fra denne maskine' });
+        if (!requireJson(req, res)) return;
+        let body;
+        try{ body = await readBody(req, 512); }
+        catch{ return sendJSON(res, 413, { ok: false, reason: 'body for stor' }); }
+        let j = null;
+        try{ j = JSON.parse(body); }catch{}
+        if (!j || j.key !== '') return sendJSON(res, 400, { ok: false, reason: 'kun {"key":""} (ryd) understøttes' });
+        rankState.key = ''; rankSave();
+        return sendJSON(res, 200, { ok: true, hasKey: false });
+      }
+      res.writeHead(405); return res.end();
+    }
     if (url.pathname === '/api/tracked'){
       if (!director) return sendJSON(res, 503, { ok: false, reason: 'director ikke indlæst' });
       if (req.method === 'GET') return sendJSON(res, 200, director.getTracked());
@@ -2066,7 +2388,7 @@ const server = http.createServer(async (req, res) => {
        * vaelger RLOverlay.exe (win32) eller Electron-vaerten i linux-overlay/. */
       /* win32: RLOverlay.exe ligger ved siden af serverens exe (BASE), ikke i
        * data\. Linux: den flade node-pakke, hvor ROOT er pakken selv. */
-      const launcher = findOverlayLauncher(process.platform, process.env, process.platform === 'win32' ? BASE : ROOT, fs.existsSync);
+      const launcher = overlayLauncher();
       const have = !!launcher;
       if (req.method === 'GET'){
         /* fullscreen (7/9): vaertens egen dom fra overlay-status.json — spillet
@@ -2237,6 +2559,12 @@ function browserOpenCommand(platform, url){
 }
 
 server.listen(PORT, HOST, () => {
+  // tracker.pid (engine-06): director/replay.js refuses this data folder while
+  // the tracker runs — the server would overwrite whatever the replay folded
+  try{ fs.writeFileSync(path.join(ROOT, 'tracker.pid'), String(process.pid)); }catch{}
+  process.on('exit', () => {
+    try{ if (fs.readFileSync(path.join(ROOT, 'tracker.pid'), 'utf8').trim() === String(process.pid)) fs.unlinkSync(path.join(ROOT, 'tracker.pid')); }catch{}
+  });
   console.log('RL Live Tracker server');
   console.log('  Local:   http://localhost:' + PORT + '/');
   if (LAN_OPEN) console.log('  Network: http://<this-machine-ip>:' + PORT + '/   (LAN-adgang slået til via HOST)');

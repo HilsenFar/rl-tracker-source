@@ -625,7 +625,27 @@ function reason(pick, lang){
   return '';
 }
 
+/* The ONE way to read pack-positions.json with its catalogs (22/9, audit
+ * engine-07). Session and weekly passed the catalogs in different orders, and
+ * catalogIndex keeps the first entry per code. Lander's catalog has no
+ * difficulty, so in the session five positions packs lost their Prejump
+ * difficulty (null = fits every tier): a Diamond and a Champion pack reached a
+ * Silver player's pool there, and only there. Prejump goes first because it is
+ * the catalog that carries difficulty. */
+const CATALOG_ORDER = ['pack-catalog-prejump.json', 'pack-catalog.json', 'pack-catalog-variety.json'];
+function loadPositions(dir){
+  const fs = require('fs'), path = require('path');
+  const readJ = f => { try{ return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); }catch{ return null; } };
+  const raw = readJ('pack-positions.json');
+  if (!raw) return { positions: {}, source: null };
+  const positions = packZones(raw, CATALOG_ORDER.map(readJ).filter(Boolean)) || {};
+  const first = raw[Object.keys(raw)[0]];
+  const source = first && first.source && first.source.repo
+    ? { repo: String(first.source.repo), fetched: first.source.fetched || null } : null;
+  return { positions, source };
+}
+
 module.exports = { ZONES, ORIENTATION_VERIFIED, THIRD, POST, AIR_Z, CENTER_R, zoneOf,
                    SESSION_GATE, WEEK_GATE, OFFENSE_GATE, LONGRUN_MIN, POS_MIN_SHOTS, COVER_SHARE, COVER_SHARE_SIDE,
                    packZones, poolFor, profile, offenseProfile, pickDefensive, pickOffensive, whyNoPick, reason, lastRadarOf,
-                   zoneLabel, catalogIndex, isHoops, isTooHard };
+                   zoneLabel, catalogIndex, isHoops, isTooHard, loadPositions, CATALOG_ORDER };

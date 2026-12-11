@@ -21,6 +21,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const prefetch = require('./prefetch');   // startup bytes read async (22/9, SP-01)
 const M = require('./metrics');
 const store = require('./store');
 const reportTheme = require('./report-theme');   // FULD GAS 27/8: de fire temaer
@@ -72,7 +73,15 @@ function init(opts){
   return module.exports;
 }
 
-function save(){ try{ store.writeJSON(statePath(), state); }catch(e){ log('[weekly] kunne ikke gemme state: ' + (e.message || e)); } }
+/* current() is memoised (14/9): every new SSE connection and every page load
+ * rebuilt the running week — 270-940 ms of synchronous reads each time, one of
+ * them in the middle of a match load. The key is everything buildReport reads
+ * (see current()); memoGen moves whenever this module changes its own state. */
+let memo = null, memoGen = 0;
+function save(){
+  memoGen++;
+  try{ store.writeJSON(statePath(), state); }catch(e){ log('[weekly] kunne ikke gemme state: ' + (e.message || e)); }
+}
 
 /* ---------------- time ---------------- */
 
@@ -82,7 +91,9 @@ const p2 = n => String(n).padStart(2, '0');
 function playDay(iso){
   const t = Date.parse(iso);
   if (!Number.isFinite(t)) return null;
-  const d = new Date(t - DAY_START_HOUR * 3600e3);
+  const d = new Date(t);
+  // A play day changes at local 06:00, including 23/25-hour DST days.
+  if (d.getHours() < DAY_START_HOUR) d.setDate(d.getDate() - 1);
   return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
 }
 
@@ -91,15 +102,18 @@ function playDay(iso){
  * the year roll over correctly at New Year. */
 function isoWeekOf(day){
   const [y, m, d] = day.split('-').map(Number);
-  const dt = new Date(y, m - 1, d);
-  const dow = (dt.getDay() + 6) % 7;                       // Mon=0 … Sun=6
-  const monday = new Date(y, m - 1, d - dow);
-  const thursday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 3);
-  const jan1 = new Date(thursday.getFullYear(), 0, 1);
-  const week = 1 + Math.round((thursday - jan1) / 86400e3 / 7);
-  const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
-  const fmt = x => x.getFullYear() + '-' + p2(x.getMonth() + 1) + '-' + p2(x.getDate());
-  return { year: thursday.getFullYear(), week, key: thursday.getFullYear() + '-W' + p2(week),
+  // This is calendar arithmetic on an already-local day, not an instant.
+  // UTC keeps daylight-saving offsets out of whole-day/week differences.
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const dow = (dt.getUTCDay() + 6) % 7;                   // Mon=0 … Sun=6
+  const monday = new Date(Date.UTC(y, m - 1, d - dow));
+  const thursday = new Date(monday.getTime() + 3 * 86400e3);
+  const year = thursday.getUTCFullYear();
+  const jan1 = Date.UTC(year, 0, 1);
+  const week = 1 + Math.floor((thursday.getTime() - jan1) / (7 * 86400e3));
+  const sunday = new Date(monday.getTime() + 6 * 86400e3);
+  const fmt = x => x.getUTCFullYear() + '-' + p2(x.getUTCMonth() + 1) + '-' + p2(x.getUTCDate());
+  return { year, week, key: year + '-W' + p2(week),
            from: fmt(monday), to: fmt(sunday) };
 }
 
@@ -139,7 +153,7 @@ function loadReports(){
     const isWeekly = f.startsWith('weekly-') && f.endsWith('.json');
     if (!isDebrief && !isSession && !isWeekly){ cache.seen.set(f, null); continue; }
     let j = null;
-    try{ j = JSON.parse(fs.readFileSync(path.join(reportsDir(), f), 'utf8')); }catch{ j = null; }
+    try{ j = JSON.parse(prefetch.readText(path.join(reportsDir(), f))); }catch{ j = null; }
     if (isDebrief && (!j || j.setup || !j.match || !j.at)) j = null;
     if (isSession && !(j && j.at && Array.isArray(j.trends))) j = null;
     if (isWeekly && !(j && j.at && j.closed && j.key)) j = null;
@@ -157,10 +171,11 @@ function loadReports(){
       if (!v) continue;
       (v.kind === 'd' ? cache.debriefs : v.kind === 's' ? cache.sessions : cache.weeklies).push(v.j);
     }
-    cache.debriefs.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    cache.debriefs.sort((a, b) => Date.parse(playedAtOf(a)) - Date.parse(playedAtOf(b)));
     cache.sessions.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     cache.weeklies.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     cache.key = names.length;
+    cache.gen = (cache.gen | 0) + 1;     // what current()'s memo keys on (14/9)
     // meCache is deliberately NOT cleared: it is keyed by digest filename, and
     // a digest is written once and never touched again. A debrief that gains a
     // `me` field is answered from the debrief itself, before the cache is asked.
@@ -319,7 +334,7 @@ function meFor(d){
   if (meCache.byFile.has(d.match.file)) return meCache.byFile.get(d.match.file);
   let me = {};
   try{
-    const dig = JSON.parse(fs.readFileSync(path.join(ROOT, 'matches', d.match.file), 'utf8'));
+    const dig = JSON.parse(prefetch.readText(path.join(ROOT, 'matches', d.match.file)));
     const p = (dig.players || []).find(p => p.pid === meCache.pid);
     if (p) me = { goals: p.goals | 0, assists: p.assists | 0, saves: p.saves | 0, shots: p.shots | 0, touches: p.touches | 0 };
   }catch{}
@@ -348,7 +363,7 @@ function kindFor(d){
   if (kindCache.has(m.file)) return kindCache.get(m.file);
   let out = fallback;
   try{
-    const dig = JSON.parse(fs.readFileSync(path.join(ROOT, 'matches', m.file), 'utf8'));
+    const dig = JSON.parse(prefetch.readText(path.join(ROOT, 'matches', m.file)));
     const b = M.bucketOf(dig);
     out = { size: b.size, kind: m.private ? 'private' : b.kind, known: b.known, id: b.id };
   }catch{}
@@ -356,11 +371,25 @@ function kindFor(d){
   return out;
 }
 
+/* When the match was PLAYED (22/9-2026, audit engine-06). A debrief's `at` is
+ * when the CARD was written: a replay (director/replay.js) or a re-debrief
+ * writes every old match "now" — replaying 22 W35 matches filed all 22 under
+ * W39 — and 8 of the owner's 27/7 cards, re-debriefed later that day, already
+ * sat in another play-week. match.playedAt (stamped since 22/9), else the
+ * match file's own start stamp (UTC, the recorder's name for it), else `at`. */
+function playedAtOf(d){
+  const m = d && d.match;
+  if (m && m.playedAt && Number.isFinite(Date.parse(m.playedAt))) return m.playedAt;
+  const x = m && typeof m.file === 'string' && /^(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})/.exec(m.file);
+  if (x) return new Date(Date.UTC(+x[1], x[2] - 1, +x[3], +x[4], +x[5], +x[6])).toISOString();
+  return d ? d.at : null;
+}
+
 /* Per-match rows for one week, straight from the debriefs. */
 function matchesInWeek(debriefs, wk){
   const out = [];
   for (const d of debriefs){
-    const day = playDay(d.at);
+    const day = playDay(playedAtOf(d));
     if (!day || day < wk.from || day > wk.to) continue;
     // mutators read off the match (6/9): counted in W/L, absent from every
     // boost/movement/touch-power number by the engine's own gate — and a card
@@ -375,7 +404,7 @@ function matchesInWeek(debriefs, wk){
                           bn: m.baseline && Number.isFinite(m.baseline.n) ? m.baseline.n : 0 };
     const kind = kindFor(d);
     out.push({
-      at: d.at, day, file: d.match.file || null,
+      at: playedAtOf(d), day, file: d.match.file || null,
       // private lobbies ride along as rows and are filtered out of every number
       // by buildReport (user's decision 15/8): shown, never counted
       private: !!d.match.private, matchType: d.match.matchType || null,
@@ -492,10 +521,13 @@ function focusTimeline(sessions, weeklies){
     const lane = f.playlist || null;
     const wk = weekOfIso(e.r.at);
     const prev = lanes.get(lane) || null;
-    // The same focus surviving two reports is one continuous attempt, not two —
-    // within one week. Carried across Monday 06:00 it is a new attempt, judged
-    // in the new week's report.
-    if (prev && prev.metricId === f.metricId && weekOfEntry.get(prev) === (wk ? wk.key : null)){
+    // The same metric AND target surviving two reports is one continuous
+    // attempt within one week. pick() can refresh the target from a session's
+    // normal even when the metric stays the same; that closes the old attempt
+    // so later matches are judged against the target the card actually showed.
+    // Carried across Monday 06:00 it is a new attempt in the new week's report.
+    if (prev && prev.metricId === f.metricId && prev.target === f.target
+        && weekOfEntry.get(prev) === (wk ? wk.key : null)){
       if (e.kind === 's') prev.sessions.push(e.r.name || null);
       continue;
     }
@@ -518,6 +550,35 @@ function focusTimeline(sessions, weeklies){
     if (!wk) continue;
     const end = weekEndIso(wk);
     if (x.until === null || Date.parse(x.until) > Date.parse(end)) x.until = end;
+  }
+  return out;
+}
+
+/* The chance line (22/9, audit product-01). Replayed over 86 session reports,
+ * the focused metric was back at normal in the next session 55% of the time;
+ * weak spots nobody focused on came back 51-61% of the time (p = 0.62). A weak
+ * spot drifts back toward normal on its own, so "the focus worked" needs a
+ * comparison, not a count. For every session of the week: the metric the card
+ * then focused on, and every OTHER weak spot the session measured (same gates
+ * as a focus candidate) — each judged the same way: did its average over the
+ * rest of the week, same playlist, >= 2 matches, reach the session's own
+ * normal? Both counts are shown side by side, with no verdict: only many weeks
+ * of the first beating the second would say the focus does something. */
+function chanceLine(weekSessions, allMatches, wk, timeline){
+  const out = { focus: { back: 0, n: 0 }, other: { back: 0, n: 0 } };
+  for (const s of weekSessions || []){
+    if (!s || !Array.isArray(s.trends) || !s.at) continue;
+    const setBy = (timeline || []).find(e => (e.sessions || []).includes(s.name || null));
+    const focusKey = setBy ? setBy.playlist + '|' + setBy.metricId : null;
+    for (const t of focusEngine.candidates(s)){
+      const after = allMatches.filter(m => m.playlist === t.playlist && m.day <= wk.to
+        && Date.parse(m.at) > Date.parse(s.at) && m.metrics[t.id] && Number.isFinite(m.metrics[t.id].v));
+      if (after.length < 2) continue;
+      const avg = after.reduce((a, m) => a + m.metrics[t.id].v, 0) / after.length;
+      const back = (avg - t.baselineAvg) * (M.DEFS[t.id].direction || 1) >= 0;
+      const lane = (t.playlist + '|' + t.id) === focusKey ? out.focus : out.other;
+      lane.n++; if (back) lane.back++;
+    }
   }
   return out;
 }
@@ -687,8 +748,8 @@ function pickPacks(trends, signals, lastPrimary, info){
   if (aer && !out.some(p => p.code === aer.code))
     out.push(packCard(aer, { goalOnly: true,
       reason: (en
-        ? 'Your own goal, never a measurement: the tracker measures nothing about aerials (the feed has no height or air data), so this one is here because you said you want to learn it — ' + (aer.whatEn || aer.what) + '.'
-        : 'Dit eget mål, ikke en måling: trackeren måler intet om aerials (feedet har ingen højde eller luftdata), så denne står her fordi du har sagt du vil lære det — ' + aer.what + '.') + subReason(aer, tierInfo, en) }));
+        ? 'Your own goal: this pack is here because you said you want to learn aerials — ' + (aer.whatEn || aer.what) + '. The tracker measures your time in the air and your touches with the ball in the air (the "Aerial goal" rows above); it cannot judge an aerial itself.'
+        : 'Dit eget mål: banen står her fordi du har sagt du vil lære aerials — ' + aer.what + '. Trackeren måler din tid i luften og dine berøringer med bolden i luften (rækkerne "Luftspil" ovenfor); selve en aerial kan den ikke bedømme.') + subReason(aer, tierInfo, en) }));
   return out;
 }
 
@@ -710,15 +771,8 @@ let radarPosCache = null;
 function radarPositions(){
   if (radarPosCache) return radarPosCache;
   let positions = {}, source = null;
-  try{
-    const readJ = f => JSON.parse(fs.readFileSync(path.join(__dirname, f), 'utf8'));
-    const raw = readJ('pack-positions.json');
-    const cats = [];
-    for (const f of ['pack-catalog-prejump.json', 'pack-catalog.json', 'pack-catalog-variety.json']){ try{ cats.push(readJ(f)); }catch{} }
-    positions = radar.packZones(raw, cats) || {};
-    const first = raw[Object.keys(raw)[0]];
-    if (first && first.source && first.source.repo) source = { repo: String(first.source.repo), fetched: first.source.fetched || null };
-  }catch{ positions = {}; source = null; }
+  // one loader for session and weekly (22/9, audit engine-07)
+  try{ ({ positions, source } = radar.loadPositions(__dirname)); }catch{ positions = {}; source = null; }
   radarPosCache = { positions, source };
   return radarPosCache;
 }
@@ -855,6 +909,84 @@ function placeRadarPacks(packList, entries){
 
 /* ---------------- report ---------------- */
 
+/* The aerial goal (22/9, audit product-03). The owner's declared learning goal
+ * is measurable after all: time with the wheels off the ground (movement,
+ * since 1.2.0) and touches with the ball in the air (hitEvents' height, since
+ * 26/8). Both rose in every playlist over his archive, while the reports told
+ * him the tracker measured nothing about aerials. Per playlist: this week's
+ * average against his FIRST three weeks with the measurement, with n on both
+ * sides. Measured, never judged: no arrow, no verdict, no mission — the words
+ * are "time in the air" and "touches with the ball in the air", never
+ * "aerial skill". Shown only with >= 3 matches this week and >= 5 in the
+ * reference. */
+const AERIAL_IDS = ['airborne_share', 'air_touch_rate'];
+const AERIAL_REF_DAYS = 21;
+function aerialGoal(debriefs, weekRows){
+  const out = [];
+  const pls = [...new Set(weekRows.map(r => r.playlist))].sort();
+  for (const pl of pls){
+    const row = { playlist: pl, metrics: [] };
+    for (const id of AERIAL_IDS){
+      const wk = weekRows.filter(r => r.playlist === pl && r.metrics[id]).map(r => r.metrics[id].v);
+      if (wk.length < 3) continue;
+      // reference: the first AERIAL_REF_DAYS play days of this metric in this playlist
+      const hist = [];
+      for (const d of debriefs){
+        if (!d.match || d.match.playlist !== pl || d.match.private) continue;
+        const mut = Array.isArray(d.match.mutators) ? d.match.mutators : [];
+        const m = (d.metrics || []).find(x => x && x.id === id && Number.isFinite(x.value));
+        if (!m || M.blockedBy(id, mut)) continue;
+        const day = playDay(playedAtOf(d));
+        if (day) hist.push({ day, v: m.value });
+      }
+      if (!hist.length) continue;
+      hist.sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : 0);
+      const firstDay = Date.parse(hist[0].day + 'T12:00:00');
+      const ref = hist.filter(h => Date.parse(h.day + 'T12:00:00') - firstDay < AERIAL_REF_DAYS * 86400e3).map(h => h.v);
+      if (ref.length < 5) continue;
+      const avg0 = a => a.reduce((x, y) => x + y, 0) / a.length;
+      const wAvg = avg0(wk), rAvg = avg0(ref);
+      row.metrics.push({ id, label: M.labelWithUnit(id), week: wAvg, ref: rAvg,
+        weekText: M.fmt(id, wAvg), refText: M.fmt(id, rAvg), nWeek: wk.length, nRef: ref.length, refFrom: hist[0].day });
+    }
+    if (row.metrics.length) out.push(row);
+  }
+  return out;
+}
+
+/* The aerial goal as a report card (22/9): per playlist, this week against his
+ * first weeks with n — numbers only, no arrow and no colour, because the
+ * engine gives this one no verdict. Empty on reports without the field. */
+/* The chance line under the proof (22/9): two counts, no verdict. */
+function chanceHtml(r, EN){
+  const c = r.chance;
+  if (!c || (!c.focus.n && !c.other.n)) return '';
+  return '<p class="muted" style="font-size:12.5px">' + (EN
+    ? 'Back at your normal later in the week: <strong>' + c.focus.back + ' of ' + c.focus.n + '</strong> focused metrics · <strong>'
+      + c.other.back + ' of ' + c.other.n + '</strong> weak spots you did not focus on. A weak spot drifts back on its own, so only the focused ones beating the others, week after week, would show the focus doing something.'
+    : 'Tilbage ved din normal senere på ugen: <strong>' + c.focus.back + ' af ' + c.focus.n + '</strong> fokus-metrikker · <strong>'
+      + c.other.back + ' af ' + c.other.n + '</strong> svage punkter du ikke fokuserede på. Et svagt punkt driver selv tilbage, så kun fokus der slår de andre, uge efter uge, ville vise at fokus gør noget.')
+    + '</p>\n';
+}
+
+function aerialHtml(r, EN){
+  const a = Array.isArray(r.aerial) ? r.aerial : [];
+  if (!a.length) return '';
+  const rows = [];
+  for (const pl of a) for (const m of pl.metrics)
+    rows.push('<tr><td>' + esc(cap(m.label)) + '</td><td>' + esc(pl.playlist) + '</td>'
+      + '<td class="num"><strong>' + esc(m.weekText) + '</strong></td><td class="num">' + esc(m.refText) + '</td>'
+      + '<td class="num muted">' + m.nWeek + ' / ' + m.nRef + '</td></tr>');
+  return '<h2>' + (EN ? 'Aerial goal — your own learning goal, measured' : 'Luftspil — dit eget læringsmål, målt') + '</h2>\n'
+    + '<div class="card"><div class="scroll"><table><thead><tr><th>' + (EN ? 'Measure' : 'Måling') + '</th><th>Playlist</th>'
+    + '<th class="num">' + (EN ? 'This week' : 'Denne uge') + '</th><th class="num">' + (EN ? 'Your first weeks' : 'Dine første uger') + '</th>'
+    + '<th class="num">' + (EN ? 'Matches (week / first)' : 'Kampe (uge / første)') + '</th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>'
+    + '<p class="muted" style="font-size:12.5px">' + (EN
+      ? 'Time with the wheels off the ground and touches with the ball in the air, against your first three weeks with the measurement. No verdict and no target: these numbers follow what you practise, and in your own matches they do not predict wins.'
+      : 'Tid uden hjul på jorden og berøringer med bolden i luften, mod dine første tre uger med målingen. Ingen dom og intet mål: tallene følger det du træner, og i dine egne kampe forudsiger de ikke sejre.')
+    + '</p></div>\n';
+}
+
 function buildReport(wk, opts){
   const { debriefs, sessions, weeklies } = loadReports();
   const allInWeek = matchesInWeek(debriefs, wk);
@@ -937,6 +1069,7 @@ function buildReport(wk, opts){
   };
 
   const trends = buildTrends(ms, prevMs);
+  const aerial = aerialGoal(debriefs, ms);
   const ranked = trends.filter(t => t.goodness !== null && t.mature).sort((a, b) => a.goodness - b.goodness);
   const key = t => t.playlist + '|' + t.id;
   const weakest = ranked.filter(t => t.goodness < 0).slice(0, 2).map(key);
@@ -963,6 +1096,7 @@ function buildReport(wk, opts){
   // measurement against the player's normal
   const allMatches = matchesInWeek(debriefs, { from: '0000-00-00', to: '9999-99-99' }).filter(r => !r.private);
   const proof = proofFor(timeline, allMatches, wk);
+  const chance = chanceLine(weekSessions, allMatches, wk, timeline);
 
   const signals = { conversion, goals, shots, earlyConceded };
   const lastPrimary = state.packHistory.length ? state.packHistory[state.packHistory.length - 1].pack : null;
@@ -1054,10 +1188,8 @@ function buildReport(wk, opts){
     lines[0] = lines[0].replace(/\.$/, '') + (EN()
       ? ' · ' + privateMs.length + ' private lobb' + (privateMs.length === 1 ? 'y' : 'ies') + ' shown, not counted.'
       : ' · ' + privateMs.length + ' privat' + (privateMs.length === 1 ? '' : 'e') + ' lobby' + (privateMs.length === 1 ? '' : 'er') + ' vist, ikke talt.');
-  if (mutatorMs.length)
-    lines[0] = lines[0].replace(/\.$/, '') + (EN()
-      ? ' · ' + mutatorMs.length + ' with unlimited boost — boost, distance and touch power not measured.'
-      : ' · ' + mutatorMs.length + ' med ubegrænset boost — boost, afstand og slagkraft ikke målt.');
+  if (mutatorMs.length)   // per kind (17/9): "3 med ubegrænset boost — … · 1 med hurtig bold — …"
+    lines[0] = lines[0].replace(/\.$/, '') + ' · ' + M.mutatorSummary(mutatorMs.map(r => r.mutators), EN()) + '.';
 
   const name = 'weekly-' + wk.key;
   return {
@@ -1068,8 +1200,9 @@ function buildReport(wk, opts){
     totals: { matches: ms.length, days: dayList.length, sessions: weekSessions.length,
               wl, goals, shots, assists, saves, touches, conversion,
               private: privateMs.length,
-              // counted, but with no boost/movement numbers (6/9)
-              mutators: mutatorMs.length },
+              // counted, but with no boost/movement numbers (6/9); per kind (17/9)
+              mutators: mutatorMs.length,
+              mutatorKinds: M.mutatorCounts(mutatorMs.map(r => r.mutators)) },
     // shown, never counted (user's decision 15/8)
     privateMatches: privateMs.map(r => ({ at: r.at, day: r.day, file: r.file, playlist: r.playlist,
       matchType: r.matchType, result: r.result, score: r.score, myTeam: r.myTeam, me: r.me })),
@@ -1077,7 +1210,7 @@ function buildReport(wk, opts){
     // what the game said the week's matches were, per size label (17/8) — and
     // how far each stored normal has come in resting on id-stamped matches
     modes, modesText: modesText(modes, EN()), coverage,
-    days: dayList, playlists, trends, strongest, weakest, byKeyOrder: Object.keys(byKey),
+    days: dayList, playlists, trends, aerial, chance, strongest, weakest, byKeyOrder: Object.keys(byKey),
     proof, rank, focusNext, missions, packs: packList,
     // baneradaren (RADAR-DESIGN.md §6): hvor de scorer paa ham, hvor han sjaeldent scorer fra
     radar: radarSec,
@@ -1111,7 +1244,7 @@ function ensure(){
   const cur = currentWeek();
   const weeks = new Map();
   for (const d of debriefs){
-    const w = weekOfIso(d.at);
+    const w = weekOfIso(playedAtOf(d));
     if (!w || w.key === cur.key) continue;              // the open week is not closed yet
     weeks.set(w.key, w);
   }
@@ -1188,7 +1321,8 @@ function summary(r){
               wl: r.totals.wl.w + '-' + r.totals.wl.l, goals: r.totals.goals, shots: r.totals.shots,
               conversion: r.totals.conversion !== undefined ? r.totals.conversion : null,
               private: r.totals.private | 0,                // shown, not counted
-              mutators: r.totals.mutators | 0 },            // counted, boost/distance/touch power not measured (6/9)
+              mutators: r.totals.mutators | 0,              // counted, boost/distance/touch power not measured (6/9)
+              mutatorKinds: r.totals.mutatorKinds || null }, // per kind (17/9); null on reports stored before
     extremes: r.extremes || null,
     // "3v3: 8 ranked · 3 turnering · 50 uden playlist-id" — null on reports
     // stored before the field existed
@@ -1215,17 +1349,62 @@ function summary(r){
       .map(t => ({ id: t.id, label: t.label, playlist: t.playlist, n: t.n,
                    valueText: M.fmt(t.id, t.weekAvg), normalText: t.normStart === null ? null : M.fmt(t.id, t.normStart),
                    deltaPct: t.deltaPct, better: t.goodness > 0 })),
-    narrative: r.narrative || null };
+    narrative: r.narrative || null,
+    // the aerial goal (22/9): per playlist, week vs his first weeks; null on
+    // reports stored before the field existed
+    chance: r.chance && (r.chance.focus.n || r.chance.other.n) ? r.chance : null,
+    aerial: Array.isArray(r.aerial) && r.aerial.length ? r.aerial.map(a => ({ playlist: a.playlist,
+      metrics: a.metrics.map(m => ({ id: m.id, label: m.label, weekText: m.weekText, refText: m.refText, nWeek: m.nWeek, nRef: m.nRef })) })) : null };
 }
 
 /* The week in progress — for the board corner. Never written to disk: it would
- * be a report that is wrong five minutes later. */
+ * be a report that is wrong five minutes later.
+ *
+ * Memoised (14/9, see `memo` at save()). The key holds what buildReport reads:
+ * the report archive (loadReports' generation), the week and the play day,
+ * profile.json, rank-history.json and rank-cache.json by mtime, the pack
+ * history, language and unit, and a 5-minute bucket, so anything it reads that
+ * the key does not name is at most five minutes old. */
+const CURRENT_MEMO_MS = 5 * 60e3;
+function mtimeOf(name){ try{ return fs.statSync(path.join(ROOT, name)).mtimeMs; }catch{ return 0; } }
 function current(){
   if (!ROOT) return null;
   try{
-    const r = buildReport(currentWeek(), { closed: false });
-    return r ? summary(r) : null;
+    const reports = loadReports();
+    const wk = currentWeek();
+    const key = [reports.gen | 0, wk.key, playDay(new Date().toISOString()), Math.floor(Date.now() / CURRENT_MEMO_MS),
+                 mtimeOf('profile.json'), mtimeOf('rank-history.json'), mtimeOf('rank-cache.json'),
+                 state ? state.packHistory.length : 0, memoGen, EN() ? 'en' : 'da',
+                 M.currentUnit ? M.currentUnit() : ''].join('|');
+    if (memo && memo.key === key && !memo.stale) return memo.value;
+    const r = buildReport(wk, { closed: false });
+    const value = r ? summary(r) : null;
+    memo = { key, value, gen: reports.gen | 0, wk: wk.key, day: playDay(new Date().toISOString()),
+             bucket: Math.floor(Date.now() / CURRENT_MEMO_MS), memoGen, stale: false };
+    return value;
   }catch(e){ log('[weekly] kunne ikke bygge ugens status: ' + (e.message || e)); return null; }
+}
+/* The memoised running week, never built here and without any I/O. It is
+ * handed out only while nothing it knows about has moved: no debrief written
+ * since (invalidate(), called by the director after every report), the same
+ * report generation, week, play day, 5-minute bucket and module state.
+ * Otherwise undefined: server.js then sends nothing on SSE connect and the
+ * page's own /api/weekly fetch builds a fresh week (review 14/9 — a stale
+ * week sent on connect used to win over the fresh fetch). */
+function currentCached(){
+  if (!memo || memo.stale) return undefined;
+  if (!cache || (cache.gen | 0) !== memo.gen || memoGen !== memo.memoGen) return undefined;
+  if (Math.floor(Date.now() / CURRENT_MEMO_MS) !== memo.bucket) return undefined;
+  if (currentWeek().key !== memo.wk || playDay(new Date().toISOString()) !== memo.day) return undefined;
+  return memo.value;
+}
+function invalidate(){ if (memo) memo.stale = true; }
+/* The last built running week even when stale — for the moments nothing may
+ * be built (a live match, the startup prefetch still reading; 22/9, SP-03).
+ * Only within the same week: a Monday that turned mid-match gets undefined. */
+function lastBuilt(){
+  if (!memo || memo.value === undefined) return undefined;
+  return currentWeek().key === memo.wk ? memo.value : undefined;
 }
 
 function latest(){ return (state && state.lastReport) || null; }
@@ -1285,23 +1464,37 @@ function renderHTML(r){
   const en = M.currentLanguage && M.currentLanguage() === 'en';
   const EN = !!en;                 // lokal konstant; skygger bevidst fil-hjaelperen EN()
   const t = r.totals;
-  const chips = [
-    t.matches + (EN ? ' matches' : ' kampe'),
-    t.wl.w + 'W–' + t.wl.l + 'L' + (t.wl.u ? '–' + t.wl.u + '?' : ''),
-    t.days + (EN ? ' play days' : ' spilledage'),
-    t.sessions + (EN ? ' sessions' : ' sessioner'),
-    t.goals + (EN ? ' goals / ' : ' mål / ') + t.shots + (EN ? ' shots' : ' skud') + (t.conversion !== null ? ' · ' + Math.round(t.conversion * 100) + '%' : '')
-  ].concat(t.private ? [EN
+  // per-kind mutator counts (17/9); a report stored before carries only the
+  // count, and that count was unlimited boost — the only mutator then
+  const kinds = t.mutatorKinds && Object.keys(t.mutatorKinds).length ? t.mutatorKinds : (t.mutators ? { unlimited_boost: t.mutators | 0 } : {});
+  // Hero tiles (22/9, audit UI-10): the headline numbers as numbers, not chips.
+  const tile = (v, label) => '<div class="hero-t"><b>' + v + '</b><span>' + label + '</span></div>';
+  const heroHtml = '<div class="hero">' +
+    tile(t.wl.w + '–' + t.wl.l + (t.wl.u ? '–' + t.wl.u + '?' : ''), EN ? 'Won – lost' : 'Vundet – tabt') +
+    tile(t.matches, EN ? 'Matches' : 'Kampe') +
+    tile(t.sessions, (EN ? 'Sessions · ' : 'Sessioner · ') + t.days + (EN ? ' play days' : ' spilledage')) +
+    tile(t.goals, (EN ? 'Goals · ' : 'Mål · ') + t.shots + (EN ? ' shots' : ' skud') + (t.conversion !== null ? ' · ' + Math.round(t.conversion * 100) + '%' : '')) +
+    '</div>\n';
+  const chips = [].concat(t.private ? [EN
       ? t.private + ' private ' + (t.private === 1 ? 'lobby' : 'lobbies') + ' (not counted)'
       : t.private + ' privat' + (t.private === 1 ? '' : 'e') + ' lobby' + (t.private === 1 ? '' : 'er') + ' (ikke talt)'] : [])
-   .concat(t.mutators ? [t.mutators + ' × ' + M.mutatorLabel(['unlimited_boost'], EN)] : [])
+   .concat(Object.keys(kinds).map(k => kinds[k] + ' × ' + M.mutatorLabel([k], EN)))
    .map(c => '<span class="chip">' + esc(c) + '</span>').join('');
-  // Unlimited boost (6/9): named where the numbers are, not hidden
-  const mutNote = t.mutators
+  // Mutators (6/9 boost, 17/9 ball): named where the numbers are, not hidden — one note per kind
+  const ubN = kinds.unlimited_boost | 0, fbN = kinds.ball_max_speed | 0, rcN = kinds.boost_recharge | 0;
+  const mutNote = (rcN
     ? '<p class="muted" style="font-size:12.5px">' + (EN
-      ? t.mutators + (t.mutators === 1 ? ' match' : ' matches') + ' this week ran with <strong>unlimited boost</strong> (mutator): boost, distance and touch power are not measured for ' + (t.mutators === 1 ? 'it' : 'them') + ' — with the boost pinned at 100 the car is always at full speed, so a hard touch is the mutator’s — and enter neither trends, evidence, extremes nor your normal. W/L, goals, first touches on kickoffs, touches and demos count as usual.'
-      : t.mutators + (t.mutators === 1 ? ' kamp' : ' kampe') + ' i ugen kørte med <strong>ubegrænset boost</strong> (mutator): boost, afstand og slagkraft er ikke målt for ' + (t.mutators === 1 ? 'den' : 'dem') + ' — med boosten låst på 100 kører bilen altid i fuld fart, så et hårdt touch er mutatorens — og indgår hverken i trends, bevis, ekstremer eller din normal. W/L, mål, førstetouch på kickoffs, touches og demoer tæller som normalt.') + '</p>'
-    : '';
+      ? rcN + (rcN === 1 ? ' match' : ' matches') + ' this week ran with <strong>recharging boost</strong> (mutator "Boost Amount: Recharge"): boost, distance and touch power are not measured for ' + (rcN === 1 ? 'it' : 'them') + ' — the tank refills itself, so boost management, driving and a hard touch are the mutator’s — and enter neither trends, evidence, extremes nor your normal. W/L, goals, first touches on kickoffs, touches and demos count as usual.'
+      : rcN + (rcN === 1 ? ' kamp' : ' kampe') + ' i ugen kørte med <strong>genopladende boost</strong> (mutatoren "Boost Amount: Recharge"): boost, afstand og slagkraft er ikke målt for ' + (rcN === 1 ? 'den' : 'dem') + ' — tanken fylder sig selv, så boost-styring, kørsel og et hårdt touch er mutatorens — og indgår hverken i trends, bevis, ekstremer eller din normal. W/L, mål, førstetouch på kickoffs, touches og demoer tæller som normalt.') + '</p>'
+    : '') + (ubN
+    ? '<p class="muted" style="font-size:12.5px">' + (EN
+      ? ubN + (ubN === 1 ? ' match' : ' matches') + ' this week ran with <strong>unlimited boost</strong> (mutator): boost, distance and touch power are not measured for ' + (ubN === 1 ? 'it' : 'them') + ' — with the boost pinned at 100 the car is always at full speed, so a hard touch is the mutator’s — and enter neither trends, evidence, extremes nor your normal. W/L, goals, first touches on kickoffs, touches and demos count as usual.'
+      : ubN + (ubN === 1 ? ' kamp' : ' kampe') + ' i ugen kørte med <strong>ubegrænset boost</strong> (mutator): boost, afstand og slagkraft er ikke målt for ' + (ubN === 1 ? 'den' : 'dem') + ' — med boosten låst på 100 kører bilen altid i fuld fart, så et hårdt touch er mutatorens — og indgår hverken i trends, bevis, ekstremer eller din normal. W/L, mål, førstetouch på kickoffs, touches og demoer tæller som normalt.') + '</p>'
+    : '') + (fbN
+    ? '<p class="muted" style="font-size:12.5px">' + (EN
+      ? fbN + (fbN === 1 ? ' match' : ' matches') + ' this week ran with a <strong>fast ball</strong> (mutator "Ball Max Speed"): touch power — average, hardest and kickoff touch — is not measured for ' + (fbN === 1 ? 'it' : 'them') + ': the ball’s speed off a touch is the mutator’s ceiling, not your power, and enters neither trends, evidence, extremes nor your normal. Boost, distance, W/L, goals, first touches on kickoffs, touches and demos count as usual.'
+      : fbN + (fbN === 1 ? ' kamp' : ' kampe') + ' i ugen kørte med <strong>hurtig bold</strong> (mutatoren "Ball Max Speed"): slagkraft — touchkraft, hårdeste touch og kickoff-touchkraft — er ikke målt for ' + (fbN === 1 ? 'den' : 'dem') + ': boldens fart efter et touch er mutatorens loft, ikke din kraft, og indgår hverken i trends, bevis, ekstremer eller din normal. Boost, afstand, W/L, mål, førstetouch på kickoffs, touches og demoer tæller som normalt.') + '</p>'
+    : '');
   const privRows = (r.privateMatches || []).map(m => {
     const s = Array.isArray(m.score) ? m.score : [0, 0];
     const my = m.myTeam === 1 ? s[1] + '–' + s[0] : s[0] + '–' + s[1];
@@ -1418,14 +1611,84 @@ function renderHTML(r){
     ? 'No focus was in force this week — the evidence section needs a focus to measure against.'
     : 'Der var intet fokus i kraft i denne uge — bevis-sektionen kræver et fokus at måle imod.') + '</p>';
 
+  /* Rank curve (22/9, audit UI-10). Before: one chip per lookup, so a quiet
+   * week read "Silver III div 3 · 425" six times under a heading that promised
+   * a curve. Now: a step line over the play week (MMR moves in jumps between
+   * matches), a dot only where it moved, the last value labelled, and below it
+   * only the moves. Inline SVG — the report stays one self-contained file. */
+  const hh = String(DAY_START_HOUR).padStart(2, '0');
+  const weekStart = new Date(r.from + 'T' + hh + ':00:00').getTime();
+  const weekEnd = new Date(r.to + 'T' + hh + ':00:00').getTime() + 864e5;
+  const rankLabel = p => esc(p.label || '?') + (p.division ? ' div ' + p.division : '');
+  function rankCurve(b){
+    const pts = b.points.map(p => ({ t: Date.parse(p.at), v: p.mmr }))
+      .filter(p => Number.isFinite(p.t) && Number.isFinite(p.v)).sort((a, c) => a.t - c.t);
+    if (!pts.length || !Number.isFinite(weekStart) || !Number.isFinite(weekEnd)) return '';
+    const Wd = 640, Ht = 150, L = 44, R = 38, T = 14, B = 24;
+    const minV = Math.min(...pts.map(p => p.v)), maxV = Math.max(...pts.map(p => p.v));
+    let lo = minV, hi = maxV;
+    if (hi - lo < 24){ const mid = (hi + lo) / 2; lo = mid - 12; hi = mid + 12; }
+    const pad = (hi - lo) * .14; lo -= pad; hi += pad;
+    const x = t => (L + (Wd - L - R) * Math.min(1, Math.max(0, (t - weekStart) / (weekEnd - weekStart)))).toFixed(1);
+    const y = v => (T + (Ht - T - B) * (1 - (v - lo) / (hi - lo))).toFixed(1);
+    let d = 'M' + x(pts[0].t) + ' ' + y(pts[0].v);
+    let dots = '';
+    for (let i = 1; i < pts.length; i++){
+      d += 'H' + x(pts[i].t) + 'V' + y(pts[i].v);
+      if (pts[i].v !== pts[i - 1].v) dots += '<circle class="dt" cx="' + x(pts[i].t) + '" cy="' + y(pts[i].v) + '" r="3"/>';
+    }
+    const last = pts[pts.length - 1];
+    let axis = '';
+    for (let i = 0; i < 7; i++){
+      const dd = new Date(weekStart + i * 864e5 + 12 * 36e5);
+      const day = dd.getFullYear() + '-' + String(dd.getMonth() + 1).padStart(2, '0') + '-' + String(dd.getDate()).padStart(2, '0');
+      const cx = x(weekStart + (i + .5) * 864e5);
+      axis += '<text x="' + cx + '" y="' + (Ht - 6) + '" text-anchor="middle">' + esc(weekdayOf(day, EN)) + '</text>';
+      if (i) axis += '<line class="g" x1="' + x(weekStart + i * 864e5) + '" x2="' + x(weekStart + i * 864e5) + '" y1="' + T + '" y2="' + (Ht - B) + '" opacity=".45"/>';
+    }
+    const grid = [...new Set([minV, maxV])].map(v =>
+      '<line class="gd" x1="' + L + '" x2="' + (Wd - R) + '" y1="' + y(v) + '" y2="' + y(v) + '"/>' +
+      '<text x="' + (L - 6) + '" y="' + (+y(v) + 3.5) + '" text-anchor="end">' + v + '</text>').join('');
+    return '<svg class="rc" viewBox="0 0 ' + Wd + ' ' + Ht + '" role="img" aria-label="' +
+      esc((EN ? 'MMR over the week, from ' : 'MMR over ugen, fra ') + pts[0].v + (EN ? ' to ' : ' til ') + last.v) + '">' +
+      grid + axis + '<path class="ln" d="' + d + '"/>' + dots +
+      '<circle class="end" cx="' + x(last.t) + '" cy="' + y(last.v) + '" r="4.5"/>' +
+      '<text class="endl" x="' + (+x(last.t) + 8) + '" y="' + (+y(last.v) + 4) + '">' + last.v + '</text></svg>';
+  }
+  function rankMoves(b){
+    const moves = [];
+    for (let i = 1; i < b.points.length; i++){
+      const a = b.points[i - 1], c = b.points[i];
+      if (a.mmr === c.mmr) continue;
+      const dm = c.mmr - a.mmr;
+      moves.push('<li>' + esc(weekdayOf(c.day, EN) + ' ' + danishDay(c.day, EN)) + ': ' + a.mmr + ' → <b>' + c.mmr + '</b> (' +
+        '<span class="' + (dm > 0 ? 'b-good' : 'b-bad') + '">' + (dm > 0 ? '+' : '') + dm + '</span>)' +
+        (a.label !== c.label || a.division !== c.division ? ' · ' + rankLabel(c) : '') + '</li>');
+    }
+    // A busy week is a wall of +8/-9 lines again; past six moves, keep only the
+    // lines where the rank itself changed and sum the rest in one line.
+    if (moves.length > 6){
+      const tiers = moves.filter(m => m.includes(' · '));
+      const diffs = [];
+      for (let i = 1; i < b.points.length; i++){ const dm = b.points[i].mmr - b.points[i - 1].mmr; if (dm) diffs.push(dm); }
+      const up = diffs.filter(x => x > 0).length, dn = diffs.length - up;
+      return '<ul class="rkmoves">' + tiers.join('') + '<li>' + diffs.length + (EN ? ' moves this week: ' : ' udsving i ugen: ') +
+        up + (EN ? ' up, ' : ' op, ') + dn + (EN ? ' down · biggest gain ' : ' ned · største plus ') + '<b>+' + Math.max(0, ...diffs) + '</b>' +
+        (EN ? ', biggest loss ' : ', største minus ') + '<b>' + Math.min(0, ...diffs) + '</b></li></ul>';
+    }
+    return moves.length
+      ? '<ul class="rkmoves">' + moves.join('') + '</ul>'
+      : '<ul class="rkmoves"><li>' + (EN ? 'No change all week: ' : 'Ingen ændring i ugen: ') + rankLabel(b.last) + ' · ' + b.last.mmr +
+        ' (' + b.points.length + (EN ? (b.points.length === 1 ? ' lookup' : ' lookups') : (b.points.length === 1 ? ' opslag' : ' opslag')) + ')</li></ul>';
+  }
   const rankHtml = r.rank.measured
     ? Object.keys(r.rank.byPlaylist).map(k => {
         const b = r.rank.byPlaylist[k];
-        const pts = b.points.map(p => '<span class="chip">' + esc(danishDay(p.day, EN)) + ': ' + esc(p.label || '?') +
-          (p.division ? ' div ' + p.division : '') + ' · ' + p.mmr + '</span>').join('');
-        return '<div class="card"><div class="plhead"><strong>' + esc(k) + '</strong>' +
-          '<span class="' + (b.deltaMmr > 0 ? 'b-good' : b.deltaMmr < 0 ? 'b-bad' : 'muted') + '">' +
-          (b.deltaMmr > 0 ? '+' : '') + b.deltaMmr + (EN ? ' MMR this week' : ' MMR i ugen') + '</span></div>' + pts + '</div>';
+        return '<div class="card"><div class="plhead rkhead"><strong>' + esc(k) + '</strong>' +
+          '<span class="now">' + b.last.mmr + '</span><span class="muted">' + rankLabel(b.last) + '</span>' +
+          '<span class="' + (b.deltaMmr > 0 ? 'b-good' : b.deltaMmr < 0 ? 'b-bad' : 'muted') + '" style="margin-left:auto">' +
+          (b.deltaMmr > 0 ? '+' : '') + b.deltaMmr + (EN ? ' MMR this week' : ' MMR i ugen') + '</span></div>' +
+          rankCurve(b) + rankMoves(b) + '</div>';
       }).join('')
     : '';
 
@@ -1592,7 +1855,7 @@ function renderHTML(r){
      * afhaengighed: pladen er ren CSS. Fonten er en progressiv forbedring —
      * den ligger et niveau op og findes, naar rapporten laeses fra /reports/;
      * staar filen alene, falder den pænt tilbage til Segoe UI. */
-    '@font-face{font-family:"Archivo";src:url("../archivo-var.woff2") format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap}\n' +
+    '@font-face{font-family:"Archivo";src:url("/archivo-var.woff2") format("woff2"),url("../archivo-var.woff2") format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap}\n' +
     ':root{--bg:#05080F;--panel:#16233E;--panel2:#0B1424;--line:rgba(150,175,210,.13);--text:#EAF2FF;--muted:#9BA8BE;--good:#35D08C;--bad:#F85149;--accent:#3FB3FF;--warn:#FFC94A;--teal:#27D9C0;--cut:13px;' +
       '--chamfer:inset 0 1px 0 rgba(196,224,255,.24),inset 1px 0 0 rgba(196,224,255,.11),inset -1px 0 0 rgba(0,0,0,.38),inset 0 -1px 0 rgba(0,0,0,.60);' +
       '--e2:0 1px 0 rgba(0,0,0,.85),0 2px 4px rgba(0,0,0,.55),0 10px 22px rgba(0,0,0,.38)}\n' +
@@ -1642,12 +1905,35 @@ function renderHTML(r){
     'a{color:var(--accent)}\n' +
     '.scroll{overflow-x:auto}\n' +
     'footer{color:var(--muted);font-size:12.5px;margin-top:26px;border-top:1px solid var(--line);padding-top:12px}\n' +
+    /* UI 5.5 (22/9, audit UI-10): identity + hero numbers. A screenshot of the
+     * report travels without its URL, so the top of the page says what made it. */
+    '.brand{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:11px;font-stretch:72%;font-weight:700;letter-spacing:.26em;text-transform:uppercase;color:var(--muted)}\n' +
+    '.brand::before{content:"";width:18px;height:3px;flex:none;background:var(--teal)}\n' +
+    '.brand b{color:var(--text);font-weight:800}\n' +
+    '.hero{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:8px;margin:14px 0 10px}\n' +
+    '.hero-t{background:linear-gradient(180deg,rgba(255,255,255,.045),rgba(0,0,0,.10)),var(--panel);border:1px solid var(--line);border-radius:3px;padding:10px 12px 9px;box-shadow:var(--chamfer)}\n' +
+    '.hero-t b{display:block;font-size:30px;font-stretch:112%;font-weight:850;line-height:1.05;letter-spacing:-.01em;font-variant-numeric:tabular-nums;color:var(--text);white-space:nowrap}\n' +
+    '.hero-t b.up{color:var(--good)}.hero-t b.dn{color:var(--bad)}\n' +
+    '.hero-t span{display:block;margin-top:4px;font-size:10.5px;font-stretch:75%;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}\n' +
+    /* Rank curve (22/9, audit UI-10) */
+    '.rc{display:block;width:100%;height:auto;margin:6px 0 4px}\n' +
+    '.rc text{font:600 10px "Archivo","Segoe UI",system-ui,sans-serif;fill:var(--muted)}\n' +
+    '.rc .g{stroke:var(--line);stroke-width:1}.rc .gd{stroke:var(--line);stroke-width:1;stroke-dasharray:3 4}\n' +
+    '.rc .ln{fill:none;stroke:var(--accent);stroke-width:2.2;stroke-linejoin:round}\n' +
+    '.rc .dt{fill:var(--accent)}.rc .end{fill:var(--text);stroke:var(--accent);stroke-width:2}\n' +
+    '.rc .endl{fill:var(--text);font-size:11px;font-weight:800}\n' +
+    '.rkhead{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}\n' +
+    '.rkhead strong{margin-right:4px}\n' +
+    '.rkhead .now{font-size:22px;font-stretch:108%;font-weight:850;font-variant-numeric:tabular-nums}\n' +
+    '.rkmoves{list-style:none;margin:4px 0 0;font-size:13px;color:var(--muted)}.rkmoves li{margin:2px 0}\n' +
+    '.rkmoves b{color:var(--text);font-weight:650}\n' +
     reportTheme.CSS +
     '</style></head><body><div class="wrap">\n' +
+    '<p class="brand"><b>RL Live Tracker</b> · ' + (EN ? 'weekly report' : 'ugerapport') + '</p>\n' +
     '<h1>' + (EN ? 'Weekly report — week ' : 'Ugerapport — uge ') + r.week + '</h1>\n' +
     '<div class="sub">' + esc(danishDay(r.from, EN)) + '–' + esc(danishDay(r.to, EN)) + ' ' + r.year +
       (r.closed ? '' : (EN ? ' · the week is not over yet' : ' · ugen er ikke slut endnu')) + '</div>\n' +
-    '<div>' + chips + '</div>\n' + narrativeHtml +
+    heroHtml + (chips ? '<div>' + chips + '</div>\n' : '') + narrativeHtml +
     (r.focusNext ? '<h2>' + (EN ? 'Focus for next week' : 'Fokus til næste uge') + '</h2>\n<div class="card"><div class="plhead"><strong>' +
       esc(r.focusNext.headline) + '</strong></div><p>' + esc(r.focusNext.why) + '</p>' +
       (r.focusNext.guide && r.focusNext.guide.quote
@@ -1659,9 +1945,10 @@ function renderHTML(r){
     /* Missioner + baner bor OEVERST (brugerens dom 26/8): handling foerst,
      * arkaeologi bagefter. */
     '<h2>' + (EN ? 'Missions for next week' : 'Missioner til næste uge') + '</h2>\n<div class="card">' + missionsHtml + '</div>\n' +
+    aerialHtml(r, EN) +
     '<h2>' + (EN ? 'Training packs' : 'Træningsbaner') + '</h2>\n' + packsHtml +
     radarHtml +
-    '<h2>' + (EN ? 'The evidence: did the focus move anything?' : 'Beviset: rykkede fokus noget?') + '</h2>\n' + proofHtml +
+    '<h2>' + (EN ? 'The evidence: did the focus move anything?' : 'Beviset: rykkede fokus noget?') + '</h2>\n' + proofHtml + chanceHtml(r, EN) +
     '<h2>' + (EN ? 'Metric trends against your normal at the start of the week' : 'Metrik-trends mod din normal ved ugens start') + '</h2>\n' +
     '<div class="card"><div class="scroll"><table><thead><tr><th>' + (EN ? 'Metric' : 'Metrik') + '</th><th>Playlist</th>' +
     '<th class="num">' + (EN ? 'Week’s average' : 'Ugens snit') + '</th><th class="num">' + (EN ? 'Normal at start' : 'Normal v. start') + '</th><th class="num">Δ</th>' +
@@ -1703,9 +1990,9 @@ function renderHTML(r){
     '</div></body></html>\n';
 }
 
-module.exports = { init, ensure, current, latest, latestSummary, summary, onRank, rankHistory, renderHTML,
+module.exports = { init, ensure, current, currentCached, lastBuilt, _aerialGoal: aerialGoal, allDebriefs: () => loadReports().debriefs, invalidate, latest, latestSummary, summary, onRank, rankHistory, renderHTML,
                    applyNarrative, buildReport, currentWeek, isoWeekOf, playDay,
-                   matchesInWeek, buildTrends, proofFor, focusTimeline, weekEndIso,   // pure; exported for director/test
+                   matchesInWeek, buildTrends, proofFor, focusTimeline, weekEndIso, playedAtOf,   // pure; exported for director/test
                    write,   // director/test/weekly-radar.test.js: skriv-vejen uden at vente paa at ugen lukker kl. 06
                    placeRadarPacks,   // ren; director/test/weekly-radar.test.js (plads, dublet, maal-kortet)
                    MIN_WEEK_MATCHES, PROOF_MIN_MATCHES };

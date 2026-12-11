@@ -40,6 +40,7 @@ function init(opts){
     if (!ids.length) return out;
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
+    let httpErr = false;          // THIS attempt's HTTP failure — a stale one must not skip the backoff (22/9, SP-15)
     try{
       const r = await fetch(url + '/v1/rank', {
         method: 'POST', signal: ctl.signal,
@@ -53,6 +54,7 @@ function init(opts){
          * "spørg hvert sekund". 4xx ellers er vores egen fejl og logges. */
         st.lastError = 'HTTP ' + r.status + (txt ? ' ' + txt : '');
         st.downUntil = Date.now() + (r.status === 429 ? 2 * BACKOFF_MS : BACKOFF_MS);
+        httpErr = true;
         throw new Error(st.lastError);
       }
       const j = await r.json();
@@ -61,7 +63,7 @@ function init(opts){
       st.lastOkAt = Date.now(); st.lastError = null; st.lookups++;
       return out;
     }catch(e){
-      if (!st.lastError || !/^HTTP/.test(st.lastError)){
+      if (!httpErr){
         st.lastError = e && e.name === 'AbortError' ? 'timeout (' + TIMEOUT_MS + ' ms)' : String(e && e.message || e);
         st.downUntil = Date.now() + BACKOFF_MS;
       }

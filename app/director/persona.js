@@ -553,6 +553,16 @@ airborne_share — "tid uden hjul på jorden"
   Andel af spilletiden uden jordkontakt. INGEN RETNING: feedet kan ikke se forskel på
   en aerial, et bump og en dårlig landing. Kald det aldrig "luftspil" og aldrig "spring".
 
+team_touch_share — "holdets andel af berøringerne"
+  Hvor stor en del af kampens berøringer spillerens hold stod for. INGEN RETNING, aldrig
+  ros eller problem, og aldrig en udtalelse om makkerne eller modstanderne: det beskriver
+  kampen, det forudsiger ikke noget.
+
+air_touch_rate — "berøringer med bolden i luften pr. 5 min"
+  Spillerens berøringer hvor bolden var over 300 enheder oppe, væk fra væggene. INGEN
+  RETNING og aldrig et problem eller en ros: det er hans eget læringsmål, ikke en dom.
+  Kald det aldrig "aerials" eller "aerial-evne" — en poppet bold tæller også.
+
 slow_share — "tid ved lav fart"
   Andel af spilletiden under en lav fartgrænse. Grænsen står i evidens-feltet "under".
   Det er en PROXY for tøven — ikke tøven. Sig hvad der blev målt: tid ved lav fart.
@@ -1014,6 +1024,16 @@ supersonic_share — "time at supersonic"
 airborne_share — "time with wheels off the ground"
   Share of playing time without ground contact. NO DIRECTION: the feed cannot tell an
   aerial from a bump or a rough landing. Never call it "aerial play" and never "jumps".
+
+team_touch_share — "your team's share of the touches"
+  How much of the match's ball touches the player's team made. NO DIRECTION, never a
+  praise or a problem, and never a statement about team-mates or opponents: it describes
+  the match, it predicts nothing.
+
+air_touch_rate — "touches with the ball in the air per 5 min"
+  The player's touches with the ball more than 300 units up, away from the walls. NO
+  DIRECTION and never a problem or a praise: it is his own learning goal, not a verdict.
+  Never call it "aerials" or "aerial skill" — a popped ball counts too.
 
 slow_share — "time at low speed"
   Share of playing time below a low-speed line. The line sits in the evidence field "under".
