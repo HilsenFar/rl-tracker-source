@@ -76,7 +76,7 @@ last three debriefs.
    - Start the game.
    - Game updates occasionally reset this file to `PacketSendRate=0`. The
      tracker guards against it: it finds the ini via the Epic launcher's
-     manifests, repairs the rate automatically and tells you on the board if
+     install records, repairs the rate automatically and tells you on the board if
      the game needs a restart. Unusual install locations can point the guard
      with the `STATSAPI_INI` environment variable.
 

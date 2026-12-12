@@ -10,10 +10,15 @@
  *
  * Hvordan den finder ini'en (i prioriteret rækkefølge):
  *   1. STATSAPI_INI (env) — testenes og de utraditionelle installers vej
- *   2. Epic-launcherens manifester (ProgramData\Epic\...\Manifests\*.item,
- *      DisplayName ~ "Rocket League" -> InstallLocation). Brugerens eget spil
- *      ligger på L:\Xbobx\rocketleague — en sti ingen gættet liste ville ramme,
- *      så manifesterne er hovedvejen, ikke en nødløsning.
+ *   2. Epics egne poster for installationen (director/epic-install.js):
+ *      Manifests\*.item, InstalledItems\*.egi og LauncherInstalled.dat. Nævner
+ *      de flere mapper, prøves den med RocketLeague.exe først, dernæst den
+ *      nyeste udgave. Valget huskes kun mellem to tjek, når det er sikkert
+ *      (exe til stede, ingen nyere post); ellers læses posterne igen næste
+ *      gang. Brugerens eget spil ligger på L:\Xbobx\rocketleague — en sti
+ *      ingen gættet liste ville ramme, så posterne er hovedvejen. Epics nye
+ *      launcher (opgraderingen 11/12-2026) tømte Manifests\; siden da bærer
+ *      .egi-posten stien.
  *   3. C:\Program Files\Epic Games\rocketleague (klassisk default)
  *   Linux (6/9-2026, docs/LINUX-OVERLAY.md) — 2 og 3 erstattes af:
  *   2L. Legendary/Heroics installed.json (~/.config/heroic/legendaryConfig/
@@ -40,8 +45,8 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
+const epic = require('./epic-install');
 
-const MANIFEST_DIR = 'C:\\ProgramData\\Epic\\EpicGamesLauncher\\Data\\Manifests';
 const FALLBACK_DIRS = ['C:\\Program Files\\Epic Games\\rocketleague'];
 const INI_REL = path.join('TAGame', 'Config', 'DefaultStatsAPI.ini');
 /* Psyonix' own page (rocketleague.com/developer/stats-api, read 23/9-2026):
@@ -118,6 +123,7 @@ function init(opts){
   const expectPort = Number(opts && opts.expectPort) || 49123;
   const iniOverride = (opts && opts.iniOverride) || null;
   const onChange = (opts && opts.onChange) || (() => {});
+  const epicOpts = (opts && opts.epicInstalls) || null;   // tests point the finder at a temp ProgramData
 
   let cachedIni = null;
   let st = null;                        // seneste status (deles via status())
@@ -141,16 +147,17 @@ function init(opts){
       return null;
     }
     try{
-      for (const f of fs.readdirSync(MANIFEST_DIR)){
-        if (!f.endsWith('.item')) continue;
-        try{
-          const m = JSON.parse(fs.readFileSync(path.join(MANIFEST_DIR, f), 'utf8'));
-          // DisplayName bærer et ®-tegn hos Epic ("Rocket League®") — match løst
-          if (!/rocket\s*league/i.test(String(m.DisplayName || ''))) continue;
-          const p = path.join(String(m.InstallLocation || '').replace(/\//g, '\\'), INI_REL);
-          const g = gameIni(p);
-          if (g){ cachedIni = g; return g; }
-        }catch{}
+      /* Every folder Epic names for the game, the one that holds RocketLeague.exe
+       * first. The answer is kept between checks only when it is settled (see
+       * epic-install.js). Otherwise the records are read again at the next
+       * check, so a pick made while the exe was away or the drive was not
+       * connected corrects itself without a restart of the tracker. */
+      const list = epic.findEpicInstalls(epicOpts);
+      for (let i = 0; i < list.length; i++){
+        const g = gameIni(path.join(list[i].dir, INI_REL));
+        if (!g) continue;
+        if (i === 0 && epic.settled(list, epicOpts)) cachedIni = g;
+        return g;
       }
     }catch{}
     for (const d of FALLBACK_DIRS){
@@ -233,7 +240,7 @@ function init(opts){
       if (!warnedNotFound){
         warnedNotFound = true;
         log('[statsapi] TAStatsAPI.ini/DefaultStatsAPI.ini ikke fundet (' + (process.platform === 'win32'
-          ? 'Epic-manifester + kendte stier' : 'Legendary/Heroic installed.json + Steam-biblioteker')
+          ? 'Epics installationsposter + kendte stier' : 'Legendary/Heroic installed.json + Steam-biblioteker')
           + ') — sæt STATSAPI_INI hvis spillet ligger utraditionelt');
       }
       return publish(s);

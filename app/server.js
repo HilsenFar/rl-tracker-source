@@ -1100,7 +1100,7 @@ try{
  * besked på boardet, aldrig selv-opdatering. Anonymt kald; slås fra med
  * "updateCheck": false i director-ai.json eller UPDATE_CHECK=0.
  * Logik: director/update-check.js. */
-const APP_VERSION = '2026.12.11';
+const APP_VERSION = '2026.12.13';
 let updateCheck = null;
 try{
   let updOff = process.env.UPDATE_CHECK === '0';

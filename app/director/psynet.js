@@ -163,10 +163,11 @@ function normalize(skills){
 }
 
 /* ---- version-detektion fra RocketLeague.exe (valgfri, selvhelende) ----
- * Epic-manifestet giver installationsstien og "++Prime+Update59.1-CL-524913".
+ * Epics installationspost (epic-install.js) giver installationsstien og
+ * "++Prime+Update59.1-CL-524913".
  * CL'et er versionens sidste led; FeatureSet er "PrimeUpdate59_1". Selve
  * build-strengen (dato.tid.CL) står i exe'en som UTF-16 — vi scanner efter
- * \d{6}\.\d{3,5}\.<CL>, så manifestets CL pinner det rigtige match.
+ * \d{6}\.\d{3,5}\.<CL>, så postens CL pinner det rigtige match.
  *
  * Linux (6/9): Epic-manifesterne findes ikke — Legendary/Heroics installed.json
  * er pendanten (app_name "Sugar", `version` = samme build-streng; formatet er
@@ -195,23 +196,17 @@ function findInstallLinux(home){
   }
   return null;
 }
-function findInstall(){
+function findInstall(epicOpts){     // epicOpts: tests point the Windows finder at a temp ProgramData
   if (process.platform !== 'win32'){
     try{ return findInstallLinux(process.env.HOME || require('os').homedir()); }catch{ return null; }
   }
+  /* Windows: Epic's own records of the installation. The finder is
+   * epic-install.js (.item, .egi and LauncherInstalled.dat; the launcher
+   * upgrade of 11/12-2026 removed the .item files). It is loaded here, inside
+   * the Windows branch, because the collector runs this file on its own. */
   try{
-    const dir = 'C:\\ProgramData\\Epic\\EpicGamesLauncher\\Data\\Manifests';
-    for (const f of fs.readdirSync(dir)){
-      if (!f.endsWith('.item')) continue;
-      let m; try{ m = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); }catch{ continue; }
-      if (!/rocket\s*league/i.test(String(m.DisplayName || ''))) continue;
-      const exe = path.join(String(m.InstallLocation || ''), 'Binaries', 'Win64', 'RocketLeague.exe');
-      const cl = String(m.AppVersionString || '').match(/CL-(\d+)/);
-      const upd = String(m.AppVersionString || '').match(/Update(\d+)(?:\.(\d+))?/i);
-      return { exe, cl: cl ? cl[1] : null,
-        featureSet: upd ? 'PrimeUpdate' + upd[1] + '_' + (upd[2] || '0') : null,
-        appVersion: m.AppVersionString || null };
-    }
+    const inst = require('./epic-install').findGameExe(epicOpts);
+    if (inst) return versionFields(inst.exe, inst.version);
   }catch{}
   return null;
 }
